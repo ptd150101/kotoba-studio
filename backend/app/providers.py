@@ -14,10 +14,10 @@ from pathlib import Path
 from urllib.request import urlopen
 
 SPECS = {
-    'firered': dict(group='vad', name='FireRed VAD', packages=['fireredvad', 'huggingface_hub'], modules=['fireredvad', 'huggingface_hub'], repo='FireRedTeam/FireRedVAD', pattern='VAD/*'),
+    'firered': dict(group='vad', name='FireRed VAD', packages=['fireredvad', 'huggingface_hub'], modules=['fireredvad', 'huggingface_hub'], repo='FireRedTeam/FireRedVAD', pattern='VAD/*', weight='VAD/model.pth.tar'),
     'silero': dict(group='vad', name='Silero VAD', packages=['silero-vad'], modules=['silero_vad']),
     'webrtc': dict(group='vad', name='WebRTC VAD', packages=['webrtcvad-wheels'], modules=['webrtcvad']),
-    'nemotron': dict(group='diarization', name='Nemotron 3', packages=['transformers', 'accelerate', 'huggingface_hub'], modules=['transformers', 'accelerate', 'huggingface_hub'], repo='nvidia/Nemotron-3-Diarization'),
+    'nemotron': dict(group='diarization', name='Nemotron 3', packages=['transformers', 'accelerate', 'huggingface_hub'], modules=['transformers', 'accelerate', 'huggingface_hub'], repo='nvidia/Nemotron-3-Diarization', pattern='config.json,processor_config.json,model.safetensors', weight='model.safetensors'),
     'pyannote': dict(group='diarization', name='pyannote Community-1', packages=['pyannote.audio', 'huggingface_hub'], modules=['pyannote.audio', 'huggingface_hub'], repo='pyannote/speaker-diarization-community-1', gated=True),
     'ruby': dict(group='asr', name='Ruby-ASR 1.7B', packages=['qwen-asr', 'huggingface_hub'], modules=['qwen_asr', 'huggingface_hub'], repo='hshispeech/Ruby-ASR-1.7B', pattern='subtitle/*,verbatim/*'),
     'qwen-aligner': dict(group='alignment', name='Qwen3 Forced Aligner', packages=['qwen-asr', 'huggingface_hub'], modules=['qwen_asr', 'huggingface_hub'], repo='Qwen/Qwen3-ForcedAligner-0.6B'),
@@ -35,7 +35,7 @@ def status(root: Path, identifier: str) -> dict:
     weights = True
     if spec.get('repo'):
         directory = model_path(root, identifier)
-        weights = directory.exists() and any(p.suffix in ('.safetensors', '.bin', '.pt', '.gguf') for p in directory.rglob('*') if p.is_file())
+        weights = (directory / spec['weight']).is_file() if spec.get('weight') else directory.exists() and any(p.suffix in ('.safetensors', '.bin', '.pt', '.gguf') for p in directory.rglob('*') if p.is_file())
     token = bool(os.environ.get('HF_TOKEN'))
     service = True
     if spec.get('service'):
@@ -53,7 +53,7 @@ def status(root: Path, identifier: str) -> dict:
             incompatible = int(version('transformers').split('.', 1)[0]) < 5
         except (PackageNotFoundError, ValueError):
             pass
-    reason = 'package' if missing else 'incompatible' if incompatible else 'model' if not weights else 'access' if spec.get('gated') and not token else 'service' if not service else 'ready'
+    reason = 'package' if missing else 'model' if not weights else 'incompatible' if incompatible else 'access' if spec.get('gated') and not token else 'service' if not service else 'ready'
     return {'id': identifier, 'group': spec['group'], 'name': spec['name'], 'state': reason,
             'installed': reason == 'ready', 'can_install': reason in ('package', 'model'),
             'missing_modules': missing, 'model_downloaded': bool(weights), 'gated': bool(spec.get('gated'))}
@@ -67,8 +67,6 @@ def _has_module(name: str) -> bool:
 def start_install(root: Path, identifier: str) -> dict:
     if identifier not in SPECS:
         raise KeyError(identifier)
-    if status(root, identifier)['state'] == 'incompatible':
-        raise RuntimeError('Nemotron Transformers requires a separate environment; qwen-asr pins Transformers 4.57.6 in this worker.')
     with LOCK:
         if any(j['provider'] == identifier and j['state'] == 'running' for j in JOBS.values()):
             raise RuntimeError('Installation already in progress')
@@ -96,6 +94,9 @@ def _install(root: Path, identifier: str, job: dict) -> None:
             if spec.get('pattern'):
                 options['allow_patterns'] = spec['pattern'].split(',')
             snapshot_download(**options)
+        state = status(root, identifier)['state']
+        if state not in ('ready', 'incompatible', 'access', 'service'):
+            raise RuntimeError(f'Installation finished but {identifier} is still missing required files or packages ({state}).')
         job['step'] = 'complete'
         job['state'] = 'done'
     except Exception as exc:
