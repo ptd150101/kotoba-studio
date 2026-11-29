@@ -53,7 +53,7 @@ def status(root: Path, identifier: str) -> dict:
             incompatible = int(version('transformers').split('.', 1)[0]) < 5
         except (PackageNotFoundError, ValueError):
             pass
-    reason = 'package' if missing else 'model' if not weights else 'incompatible' if incompatible else 'access' if spec.get('gated') and not token else 'service' if not service else 'ready'
+    reason = 'access' if spec.get('gated') and not token else 'package' if missing else 'model' if not weights else 'incompatible' if incompatible else 'service' if not service else 'ready'
     return {'id': identifier, 'group': spec['group'], 'name': spec['name'], 'state': reason,
             'installed': reason == 'ready', 'can_install': reason in ('package', 'model'),
             'missing_modules': missing, 'model_downloaded': bool(weights), 'gated': bool(spec.get('gated'))}
