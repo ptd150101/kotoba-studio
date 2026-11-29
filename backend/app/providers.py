@@ -12,6 +12,7 @@ import threading
 import uuid
 from pathlib import Path
 from urllib.request import urlopen
+from .hf_credentials import get_token
 
 SPECS = {
     'firered': dict(group='vad', name='FireRed VAD', packages=['fireredvad', 'huggingface_hub'], modules=['fireredvad', 'huggingface_hub'], repo='FireRedTeam/FireRedVAD', pattern='VAD/*', weight='VAD/model.pth.tar'),
@@ -36,7 +37,7 @@ def status(root: Path, identifier: str) -> dict:
     if spec.get('repo'):
         directory = model_path(root, identifier)
         weights = (directory / spec['weight']).is_file() if spec.get('weight') else directory.exists() and any(p.suffix in ('.safetensors', '.bin', '.pt', '.gguf') for p in directory.rglob('*') if p.is_file())
-    token = bool(os.environ.get('HF_TOKEN'))
+    token = bool(get_token())
     service = True
     if spec.get('service'):
         try:
@@ -90,7 +91,7 @@ def _install(root: Path, identifier: str, job: dict) -> None:
         if spec.get('repo'):
             job['step'] = 'model'
             from huggingface_hub import snapshot_download
-            options = {'repo_id': spec['repo'], 'local_dir': str(model_path(root, identifier)), 'token': os.environ.get('HF_TOKEN') or None}
+            options = {'repo_id': spec['repo'], 'local_dir': str(model_path(root, identifier)), 'token': get_token()}
             if spec.get('pattern'):
                 options['allow_patterns'] = spec['pattern'].split(',')
             snapshot_download(**options)
