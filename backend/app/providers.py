@@ -1,6 +1,7 @@
 """Allowlisted local provider diagnostics and installs for the Windows desktop server."""
 from __future__ import annotations
 
+import fnmatch
 import importlib.util
 import importlib
 from importlib.metadata import PackageNotFoundError, version
@@ -71,7 +72,7 @@ def start_install(root: Path, identifier: str) -> dict:
     with LOCK:
         if any(j['provider'] == identifier and j['state'] == 'running' for j in JOBS.values()):
             raise RuntimeError('Installation already in progress')
-        job = {'id': str(uuid.uuid4()), 'provider': identifier, 'state': 'running', 'step': 'preparing', 'error': ''}
+        job = {'id': str(uuid.uuid4()), 'provider': identifier, 'state': 'running', 'step': 'preparing', 'progress': None, 'completed_bytes': 0, 'total_bytes': 0, 'error': ''}
         JOBS[job['id']] = job
     threading.Thread(target=_install, args=(root, identifier, job), daemon=True).start()
     return job.copy()
@@ -90,16 +91,55 @@ def _install(root: Path, identifier: str, job: dict) -> None:
             importlib.invalidate_caches()
         if spec.get('repo'):
             job['step'] = 'model'
-            from huggingface_hub import snapshot_download
-            options = {'repo_id': spec['repo'], 'local_dir': str(model_path(root, identifier)), 'token': get_token()}
-            if spec.get('pattern'):
-                options['allow_patterns'] = spec['pattern'].split(',')
-            snapshot_download(**options)
+            _download_model(root, identifier, job)
         state = status(root, identifier)['state']
         if state not in ('ready', 'incompatible', 'access', 'service'):
             raise RuntimeError(f'Installation finished but {identifier} is still missing required files or packages ({state}).')
         job['step'] = 'complete'
+        job['progress'] = 100
         job['state'] = 'done'
     except Exception as exc:
         job['state'] = 'failed'
         job['error'] = str(exc)[-1200:]
+
+def _download_model(root: Path, identifier: str, job: dict) -> None:
+    """Download one file at a time so the UI can report measured bytes."""
+    from huggingface_hub import HfApi, hf_hub_download
+    from tqdm.auto import tqdm
+
+    spec = SPECS[identifier]
+    token = get_token()
+    files = HfApi().model_info(spec['repo'], token=token, files_metadata=True).siblings or []
+    patterns = spec.get('pattern', '*').split(',')
+    selected = [file for file in files if any(fnmatch.fnmatch(file.rfilename, pattern) for pattern in patterns)]
+    if not selected:
+        raise RuntimeError('No model files matched the provider configuration.')
+    total = sum(max(0, file.size or 0) for file in selected)
+    completed = 0
+    job['total_bytes'] = total
+    job['completed_bytes'] = 0
+    job['progress'] = 0 if total else None
+    directory = model_path(root, identifier)
+    for file in selected:
+        size = max(0, file.size or 0)
+        job['file'] = file.rfilename
+        existing = directory / file.rfilename
+        if existing.is_file() and size and existing.stat().st_size == size:
+            completed += size
+            job['completed_bytes'] = completed
+            job['progress'] = min(99, round(completed * 100 / total)) if total else None
+            continue
+
+        class DownloadProgress(tqdm):
+            def update(self, amount=1):
+                result = super().update(amount)
+                current = min(size, self.n) if size else self.n
+                job['completed_bytes'] = min(total, completed + current) if total else 0
+                job['progress'] = min(99, round(job['completed_bytes'] * 100 / total)) if total else None
+                return result
+
+        hf_hub_download(repo_id=spec['repo'], filename=file.rfilename,
+                        local_dir=str(directory), token=token, tqdm_class=DownloadProgress)
+        completed += size
+        job['completed_bytes'] = completed
+        job['progress'] = min(99, round(completed * 100 / total)) if total else None
