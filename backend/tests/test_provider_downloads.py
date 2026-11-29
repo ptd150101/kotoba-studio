@@ -1,0 +1,35 @@
+"""Regression checks for downloaded checkpoints and incompatible runtimes."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+import unittest
+
+from app import providers
+
+
+class ProviderDownloadTests(unittest.TestCase):
+    def test_firered_checkpoint_is_recognized(self):
+        with TemporaryDirectory() as folder, patch.object(providers, "_has_module", return_value=True):
+            root = Path(folder)
+            checkpoint = providers.model_path(root, "firered") / "VAD" / "model.pth.tar"
+            checkpoint.parent.mkdir(parents=True)
+            checkpoint.write_bytes(b"checkpoint")
+            result = providers.status(root, "firered")
+            self.assertEqual(result["state"], "ready")
+            self.assertTrue(result["model_downloaded"])
+
+    def test_nemotron_can_download_but_is_not_reported_ready(self):
+        with TemporaryDirectory() as folder, patch.object(providers, "_has_module", return_value=True), patch.object(providers, "version", return_value="4.57.6"):
+            root = Path(folder)
+            self.assertEqual(providers.status(root, "nemotron")["state"], "model")
+            self.assertTrue(providers.status(root, "nemotron")["can_install"])
+            checkpoint = providers.model_path(root, "nemotron") / "model.safetensors"
+            checkpoint.parent.mkdir(parents=True)
+            checkpoint.write_bytes(b"checkpoint")
+            result = providers.status(root, "nemotron")
+            self.assertEqual(result["state"], "incompatible")
+            self.assertFalse(result["installed"])
+
+
+if __name__ == "__main__":
+    unittest.main()
