@@ -24,6 +24,6 @@ test('pyannote token dialog verifies the token before starting download', async 
  await dialog.getByRole('button',{name:'Xác nhận và tải'}).click();
  await expect(dialog).not.toBeVisible();
  expect(received).toBe('hf_test_token_12345');
- expect(started).toBe(true);
+ await expect.poll(()=>started).toBe(true);
  await expect(page.getByText('hf_test_token_12345')).toHaveCount(0);
 });
