@@ -4,7 +4,9 @@ import subprocess
 import os
 import socket
 import sys
+import time
 from pathlib import Path
+from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = ROOT / "backend" / ".venv" / "Scripts" / "python.exe"
@@ -36,6 +38,18 @@ def main():
         cwd=ROOT, env=environment,
     )
     try:
+        for _ in range(60):
+            if api.poll() is not None:
+                print("Backend failed to start. Read the Python error above.", file=sys.stderr, flush=True)
+                return 1
+            try:
+                with urlopen("http://127.0.0.1:8000/api/health", timeout=0.5):
+                    break
+            except OSError:
+                time.sleep(0.5)
+        else:
+            print("Backend did not become ready within 30 seconds.", file=sys.stderr, flush=True)
+            return 1
         print("Kotoba Studio: http://127.0.0.1:5173", flush=True)
         return subprocess.call(
             ["cmd.exe", "/d", "/c", "npm.cmd", "--prefix", "frontend",
