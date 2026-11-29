@@ -18,6 +18,12 @@ class ProviderDownloadTests(unittest.TestCase):
             self.assertEqual(result["state"], "ready")
             self.assertTrue(result["model_downloaded"])
 
+    def test_pyannote_requires_token_before_download(self):
+        with TemporaryDirectory() as folder, patch.object(providers, '_has_module', return_value=True), patch.dict('os.environ', {'HF_TOKEN': ''}):
+            result = providers.status(Path(folder), 'pyannote')
+            self.assertEqual(result['state'], 'access')
+            self.assertFalse(result['can_install'])
+
     def test_nemotron_can_download_but_is_not_reported_ready(self):
         with TemporaryDirectory() as folder, patch.object(providers, "_has_module", return_value=True), patch.object(providers, "version", return_value="4.57.6"):
             root = Path(folder)
