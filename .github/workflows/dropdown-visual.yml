@@ -4,6 +4,10 @@ on:
     branches: [main]
     paths:
       - 'backend/app/providers.py'
+      - 'backend/app/hf_credentials.py'
+      - 'backend/app/main.py'
+      - 'backend/app/worker_local.py'
+      - 'backend/pyproject.toml'
       - 'backend/tests/test_provider_downloads.py'
       - 'frontend/src/**'
       - 'frontend/tests/dropdown.visual.spec.ts'
@@ -30,6 +34,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: python -m pip install keyring
       - name: Check provider downloads
         run: PYTHONPATH=backend python -m unittest discover -s backend/tests -p test_provider_downloads.py -v
       - run: npx playwright install --with-deps chromium
