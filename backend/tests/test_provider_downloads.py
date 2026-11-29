@@ -4,10 +4,16 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import unittest
 
-from app import providers
+from app import providers, hf_credentials
 
 
 class ProviderDownloadTests(unittest.TestCase):
+    def test_credential_store_reads_saved_token(self):
+        with patch.object(hf_credentials.keyring, 'set_password') as save, patch.object(hf_credentials.keyring, 'get_password', return_value='hf_saved'):
+            hf_credentials.save_token('hf_saved')
+            save.assert_called_once_with('kotoba-studio', 'huggingface-token', 'hf_saved')
+            self.assertEqual(hf_credentials.get_token(), 'hf_saved')
+
     def test_firered_checkpoint_is_recognized(self):
         with TemporaryDirectory() as folder, patch.object(providers, "_has_module", return_value=True):
             root = Path(folder)
