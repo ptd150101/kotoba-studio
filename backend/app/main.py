@@ -17,6 +17,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from . import providers
+from .hf_credentials import get_token, save_token
 
 ROOT = Path(os.environ.get("KOTOBA_DATA", Path(__file__).resolve().parents[1] / "data")).resolve()
 ROOT.mkdir(parents=True, exist_ok=True)
@@ -132,6 +133,31 @@ def installation_status(job_id: str):
     if job_id not in providers.JOBS:
         raise HTTPException(404, 'Installation not found')
     return providers.JOBS[job_id].copy()
+
+class HuggingFaceCredential(BaseModel):
+    token: str = Field(min_length=8, max_length=512)
+
+@app.get('/api/huggingface/token')
+def huggingface_token_status():
+    return {'configured': bool(get_token())}
+
+@app.post('/api/huggingface/token')
+def configure_huggingface_token(credentials: HuggingFaceCredential, request: Request):
+    if not request.client or request.client.host not in ('127.0.0.1', '::1', 'localhost', 'testclient'):
+        raise HTTPException(403, 'Local configuration only')
+    token = credentials.token.strip()
+    if not token.startswith('hf_'):
+        raise HTTPException(422, 'Enter a Hugging Face access token starting with hf_')
+    try:
+        from huggingface_hub import hf_hub_download
+        hf_hub_download(repo_id=providers.SPECS['pyannote']['repo'], filename='config.yaml', token=token)
+    except Exception as exc:
+        raise HTTPException(400, 'Token cannot access pyannote Community-1. Accept the model terms on Hugging Face and check the token.') from exc
+    try:
+        save_token(token)
+    except Exception as exc:
+        raise HTTPException(500, 'Could not save token to Windows Credential Manager.') from exc
+    return {'configured': True}
 
 @app.get('/api/health')
 def health():
@@ -287,7 +313,7 @@ def process(pid: str, request: PipelineRequest):
             [worker],
             input=json.dumps({'audio': str(audio), 'settings': request.model_dump()}),
             capture_output=True, text=True, encoding='utf-8', errors='replace',
-            env={**os.environ, 'PYTHONIOENCODING': 'utf-8'}, timeout=7200,
+            env={**os.environ, **({'HF_TOKEN': get_token()} if get_token() else {}), 'PYTHONIOENCODING': 'utf-8'}, timeout=7200,
         )
         if result.returncode:
             raise HTTPException(502, 'AI worker failed: ' + result.stderr[-400:])
