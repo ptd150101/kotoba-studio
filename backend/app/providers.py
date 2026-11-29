@@ -4,12 +4,12 @@ from __future__ import annotations
 import fnmatch
 import importlib.util
 import importlib
-from importlib.metadata import PackageNotFoundError, version
 import os
 import shutil
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from pathlib import Path
 from urllib.request import urlopen
@@ -31,6 +31,13 @@ LOCK = threading.Lock()
 def model_path(root: Path, identifier: str) -> Path:
     return root / 'models' / identifier
 
+def nemotron_runtime(root: Path) -> Path:
+    # An isolated Transformers 5 layer, loaded only in the diarization subprocess.
+    return root / 'tools' / 'nemotron-runtime'
+
+def nemotron_runtime_ready(root: Path) -> bool:
+    return (nemotron_runtime(root) / '.kotoba-ready').is_file()
+
 def status(root: Path, identifier: str) -> dict:
     spec = SPECS[identifier]
     missing = [module for module in spec['modules'] if not _has_module(module)]
@@ -49,15 +56,10 @@ def status(root: Path, identifier: str) -> dict:
         fallback = model_path(root, 'hy-transformers')
         if fallback.exists() and any(p.suffix == '.safetensors' for p in fallback.rglob('*') if p.is_file()):
             service = True
-    incompatible = False
-    if identifier == 'nemotron':
-        try:
-            incompatible = int(version('transformers').split('.', 1)[0]) < 5
-        except (PackageNotFoundError, ValueError):
-            pass
-    reason = 'access' if spec.get('gated') and not token else 'package' if missing else 'model' if not weights else 'incompatible' if incompatible else 'service' if not service else 'ready'
+    runtime_missing = identifier == 'nemotron' and not nemotron_runtime_ready(root)
+    reason = 'access' if spec.get('gated') and not token else 'package' if missing else 'model' if not weights else 'runtime' if runtime_missing else 'service' if not service else 'ready'
     return {'id': identifier, 'group': spec['group'], 'name': spec['name'], 'state': reason,
-            'installed': reason == 'ready', 'can_install': reason in ('package', 'model'),
+            'installed': reason == 'ready', 'can_install': reason in ('package', 'model', 'runtime'),
             'missing_modules': missing, 'model_downloaded': bool(weights), 'gated': bool(spec.get('gated'))}
 
 def _has_module(name: str) -> bool:
@@ -80,6 +82,19 @@ def start_install(root: Path, identifier: str) -> dict:
 def _install(root: Path, identifier: str, job: dict) -> None:
     spec = SPECS[identifier]
     try:
+        if identifier == 'nemotron' and not nemotron_runtime_ready(root):
+            job['step'] = 'runtime'
+            uv = shutil.which('uv')
+            if not uv:
+                raise RuntimeError('uv is required to install the Nemotron runtime.')
+            target = nemotron_runtime(root)
+            target.mkdir(parents=True, exist_ok=True)
+            done = subprocess.run([uv, 'pip', 'install', '--target', str(target),
+                                   '--reinstall', '--python', sys.executable, 'transformers>=5.24,<6'],
+                                  capture_output=True, text=True, timeout=1800)
+            if done.returncode:
+                raise RuntimeError((done.stderr or done.stdout)[-1200:])
+            (target / '.kotoba-ready').write_text('transformers>=5.24,<6\n', encoding='utf-8')
         missing = [p for p, m in zip(spec['packages'], spec['modules']) if not _has_module(m)]
         if missing:
             job['step'] = 'packages'
@@ -89,11 +104,11 @@ def _install(root: Path, identifier: str, job: dict) -> None:
             if done.returncode:
                 raise RuntimeError((done.stderr or done.stdout)[-1200:])
             importlib.invalidate_caches()
-        if spec.get('repo'):
+        if spec.get('repo') and not status(root, identifier)['model_downloaded']:
             job['step'] = 'model'
             _download_model(root, identifier, job)
         state = status(root, identifier)['state']
-        if state not in ('ready', 'incompatible', 'access', 'service'):
+        if state not in ('ready', 'access', 'service'):
             raise RuntimeError(f'Installation finished but {identifier} is still missing required files or packages ({state}).')
         job['step'] = 'complete'
         job['progress'] = 100
@@ -105,7 +120,6 @@ def _install(root: Path, identifier: str, job: dict) -> None:
 def _download_model(root: Path, identifier: str, job: dict) -> None:
     """Download one file at a time so the UI can report measured bytes."""
     from huggingface_hub import HfApi, hf_hub_download
-    from tqdm.auto import tqdm
 
     spec = SPECS[identifier]
     token = get_token()
@@ -130,16 +144,32 @@ def _download_model(root: Path, identifier: str, job: dict) -> None:
             job['progress'] = min(99, round(completed * 100 / total)) if total else None
             continue
 
-        class DownloadProgress(tqdm):
-            def update(self, amount=1):
-                result = super().update(amount)
-                current = min(size, self.n) if size else self.n
-                job['completed_bytes'] = min(total, completed + current) if total else 0
-                job['progress'] = min(99, round(job['completed_bytes'] * 100 / total)) if total else None
-                return result
+        # huggingface_hub 0.36 (pinned by qwen-asr) has no tqdm_class argument
+        # on hf_hub_download. Monitor its on-disk .incomplete file instead.
+        finished = threading.Event()
+        download_dir = directory / '.cache' / 'huggingface' / 'download' / Path(file.rfilename).parent
+        started = time.time()
 
-        hf_hub_download(repo_id=spec['repo'], filename=file.rfilename,
-                        local_dir=str(directory), token=token, tqdm_class=DownloadProgress)
+        def watch_download():
+            while not finished.wait(0.4):
+                try:
+                    candidates = (p.stat().st_size for p in download_dir.glob('*.incomplete')
+                                  if p.stat().st_mtime >= started - 2)
+                    current = min(size, max(candidates, default=0))
+                    if total and current:
+                        job['completed_bytes'] = min(total, completed + current)
+                        job['progress'] = min(99, round(job['completed_bytes'] * 100 / total))
+                except OSError:
+                    continue
+
+        watcher = threading.Thread(target=watch_download, daemon=True)
+        watcher.start()
+        try:
+            hf_hub_download(repo_id=spec['repo'], filename=file.rfilename,
+                            local_dir=str(directory), token=token)
+        finally:
+            finished.set()
+            watcher.join(timeout=1)
         completed += size
         job['completed_bytes'] = completed
         job['progress'] = min(99, round(completed * 100 / total)) if total else None
