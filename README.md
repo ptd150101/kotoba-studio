@@ -68,4 +68,3 @@ Trình phát có nút toàn màn hình, tốc độ phát, phụ đề song ng�
 WebRTC VAD dùng gói `webrtcvad-wheels` có bản Windows. TEN VAD chưa có luồng cài đặt và suy luận Windows được kiểm thử trong worker này, nên chưa xuất hiện như lựa chọn khả dụng.
 
 Ruby-ASR tạo Furigana vẫn chạy qua PyTorch/qwen-asr. llama.cpp có hỗ trợ Qwen3-ASR GGUF thông thường, nhưng không thay thế được biến thể Ruby-ASR này trong pipeline hiện tại.
-

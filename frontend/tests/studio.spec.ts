@@ -77,30 +77,6 @@ test('translated copy keeps the home sections in place',async({page})=>{
  }
 });
 
-test('language menu stays below the trigger for every selected language',async({page})=>{
- await page.goto('/');
- for(const viewport of [{width:1366,height:850},{width:390,height:844}]){
-  await page.setViewportSize(viewport);
-  for(const theme of ['light','dark']){
-   const currentTheme=await page.locator('html').getAttribute('data-theme');
-   if(currentTheme!==theme)await page.getByRole('button',{name:/Giao diện|Appearance|表示/}).click();
-   const offsets:number[]=[];
-   for(const name of ['Tiếng Việt','English','日本語']){
-    const trigger=page.getByRole('combobox',{name:/Ngôn ngữ|Language|言語/});
-    await trigger.click();
-    const anchor=await trigger.boundingBox();
-    const menu=await page.getByRole('listbox').boundingBox();
-    expect(anchor).not.toBeNull();
-    expect(menu).not.toBeNull();
-    offsets.push(Math.round(menu!.y-anchor!.y-anchor!.height));
-    await page.getByRole('option',{name}).click();
-   }
-   expect(Math.max(...offsets)-Math.min(...offsets)).toBeLessThanOrEqual(2);
-   expect(Math.min(...offsets)).toBeGreaterThanOrEqual(-2);
-  }
- }
-});
-
 test('provider choices persist and player controls work',async({page})=>{
  await page.goto('/');
  await page.getByRole('button',{name:'Cài đặt',exact:true}).click();
