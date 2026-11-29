@@ -25,3 +25,25 @@ test('settings shows installation progress under every provider and restores job
  await page.getByRole('button',{name:'Cài đặt'}).first().click();
  await expect(page.getByRole('progressbar')).toHaveCount(3);
 });
+
+test('Nemotron downloaded weights can install a separate runtime', async ({page}) => {
+ await page.route('**/api/providers', route => route.fulfill({json:{worker:true,providers:[
+  {id:'nemotron',group:'diarization',name:'Nemotron 3',state:'runtime',installed:false,can_install:true,model_downloaded:true,gated:false},
+ ]}}));
+ await page.route('**/api/settings', route => route.fulfill({json:{vad:'firered',diarization:'auto',asr:'ruby',alignment:'qwen-aligner',translation:'local'}}));
+ await page.route('**/api/installations', route => route.fulfill({json:{jobs:[]}}));
+ let installed = false;
+ await page.route('**/api/providers/nemotron/install', route => {
+  installed = true;
+  return route.fulfill({status:202,json:{id:'nemotron-job',provider:'nemotron',state:'running',step:'runtime',progress:null,error:''}});
+ });
+ await page.route('**/api/installations/nemotron-job', route => route.fulfill({json:{id:'nemotron-job',provider:'nemotron',state:'running',step:'runtime',progress:null,error:''}}));
+ await page.goto('/');
+ await page.getByRole('button',{name:'Cài đặt'}).first().click();
+ const option = page.locator('.provider-option').filter({hasText:'Nemotron 3'});
+ await expect(option).toContainText('Cần cài bộ chạy Nemotron');
+ await option.getByRole('button',{name:'Cài đặt'}).click();
+ await expect.poll(()=>installed).toBe(true);
+ await expect(option.getByRole('progressbar')).toBeVisible();
+ await expect(option).toContainText('Đang cài bộ chạy Nemotron');
+});

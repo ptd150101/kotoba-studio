@@ -7,6 +7,7 @@ import gc
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import wave
@@ -88,20 +89,25 @@ def diarize(path, mode, audio):
     turns=[]
     if mode in ('nemotron','auto'):
         try:
-            from transformers import AutoProcessor, AutoModelForAudioFrameClassification
-            model_id=str(MODEL_ROOT / 'nemotron') if (MODEL_ROOT / 'nemotron').exists() else 'nvidia/Nemotron-3-Diarization'
-            processor=AutoProcessor.from_pretrained(model_id)
-            model=AutoModelForAudioFrameClassification.from_pretrained(model_id,device_map='auto')
-            inputs=processor(audio,sampling_rate=RATE).to(model.device,dtype=model.dtype)
-            with torch.inference_mode():logits=model(**inputs).logits
-            turns=[(float(t['Start']),float(t['End']),str(t['Speaker'])) for t in processor.extract_speaker_dict(logits,inputs.attention_mask)[0]]
-            del model,processor,inputs,logits;gc.collect()
-            if torch.cuda.is_available():torch.cuda.empty_cache()
+            from .providers import nemotron_runtime, nemotron_runtime_ready
+            runtime=nemotron_runtime(MODEL_ROOT.parent)
+            model_id=MODEL_ROOT / 'nemotron'
+            if not nemotron_runtime_ready(MODEL_ROOT.parent) or not (model_id / 'model.safetensors').is_file():
+                raise RuntimeError('Nemotron runtime or model not installed. Install it from Settings.')
+            env=os.environ.copy()
+            env['PYTHONPATH']=os.pathsep.join([str(runtime),str(Path(__file__).resolve().parents[1]),env.get('PYTHONPATH','')])
+            result=subprocess.run([sys.executable,'-m','app.nemotron_worker',str(path),str(model_id)],
+                                  capture_output=True,text=True,encoding='utf-8',errors='replace',
+                                  env=env,timeout=3600)
+            if result.returncode:
+                raise RuntimeError('Nemotron inference failed: '+result.stderr[-600:])
+            turns=[(float(a),float(b),str(who)) for a,b,who in json.loads(result.stdout)]
             count=len({t[2] for t in turns})
             if count<8 or mode=='nemotron':return turns,count>=8
-        except (ImportError, OSError, ValueError, AttributeError) as exc:
+        except (ImportError, OSError, ValueError, AttributeError, RuntimeError,
+                subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
             if mode=='nemotron':
-                raise RuntimeError('Nemotron requires a newer Transformers release than qwen-asr supports in this environment; choose Auto or Disabled.') from exc
+                raise RuntimeError('Nemotron failed: '+str(exc)[-600:]) from exc
             # Auto can still use pyannote if authorized, otherwise mark the
             # transcript for review rather than aborting the entire video.
             if not get_token():return [],True
