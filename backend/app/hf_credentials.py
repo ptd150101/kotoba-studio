@@ -9,7 +9,11 @@ ACCOUNT = 'huggingface-token'
 
 
 def get_token() -> str | None:
-    return keyring.get_password(SERVICE, ACCOUNT) or os.environ.get('HF_TOKEN') or None
+    try:
+        saved = keyring.get_password(SERVICE, ACCOUNT)
+    except keyring.errors.KeyringError:
+        saved = None
+    return saved or os.environ.get('HF_TOKEN') or None
 
 
 def save_token(token: str) -> None:
