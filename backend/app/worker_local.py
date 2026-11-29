@@ -12,6 +12,7 @@ import tempfile
 import wave
 from pathlib import Path
 from urllib.request import Request, urlopen
+from .hf_credentials import get_token
 
 RATE = 16000
 MODEL_ROOT = Path(os.environ.get('KOTOBA_DATA', Path(__file__).resolve().parents[1] / 'data')) / 'models'
@@ -103,10 +104,10 @@ def diarize(path, mode, audio):
                 raise RuntimeError('Nemotron requires a newer Transformers release than qwen-asr supports in this environment; choose Auto or Disabled.') from exc
             # Auto can still use pyannote if authorized, otherwise mark the
             # transcript for review rather than aborting the entire video.
-            if not os.environ.get('HF_TOKEN'):return [],True
+            if not get_token():return [],True
     if mode in ('pyannote','auto'):
         from pyannote.audio import Pipeline
-        token=os.environ.get('HF_TOKEN')
+        token=get_token()
         if not token:
             if mode=='auto':return turns,True
             raise RuntimeError('Accept the pyannote model terms and set HF_TOKEN')
