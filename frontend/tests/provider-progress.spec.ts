@@ -12,7 +12,7 @@ test('settings shows installation progress under every provider and restores job
   {id:'p',provider:'pyannote',state:'running',step:'model',progress:43,file:'model.safetensors',error:''},
   {id:'r',provider:'ruby',state:'running',step:'model',progress:72,file:'subtitle/model.safetensors',error:''},
  ]}}));
- await page.route('**/api/installations/*',route=>route.fulfill({json:{id:route.request().url().split('/').at(-1),provider:'pyannote',state:'running',step:'model',progress:43,error:''}}));
+ await page.route('**/api/installations/*',route=>route.fulfill({json:{id:route.request().url().split('/').at(-1),provider:({f:'firered',p:'pyannote',r:'ruby'} as Record<string,string>)[route.request().url().split('/').at(-1)||''],state:'running',step:'model',progress:43,error:''}}));
  await page.goto('/');
  await page.getByRole('button',{name:'Cài đặt'}).first().click();
  await expect(page.getByRole('progressbar')).toHaveCount(3);
