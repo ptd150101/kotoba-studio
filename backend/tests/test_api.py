@@ -1,0 +1,93 @@
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+os.environ['KOTOBA_DATA'] = tempfile.mkdtemp(prefix='kotoba-test-')
+from fastapi.testclient import TestClient
+from app.main import app
+
+client = TestClient(app)
+
+def video_bytes():
+    output = Path(os.environ['KOTOBA_DATA']) / 'test.mp4'
+    subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-y','-f','lavfi','-i','color=c=black:s=320x180:r=25',
+       '-f','lavfi','-i','sine=frequency=500:duration=2','-t','2','-c:v','libx264','-c:a','aac',str(output)],check=True)
+    return output.read_bytes()
+
+def create():
+    result=client.post('/api/projects', data={'name':'Một ngày đẹp trời'},files={'file':('sample.mp4',video_bytes(),'video/mp4')})
+    assert result.status_code==201, result.text
+    return result.json()
+
+def test_video_upload_audio_segment_and_exports():
+    project=create();pid=project['id']
+    assert len(project['audio_streams'])==1
+    stream=project['audio_streams'][0]['index']
+    assert client.patch(f'/api/projects/{pid}/audio',json={'audio_stream':stream,'channel':'left'}).status_code==422
+    assert client.patch(f'/api/projects/{pid}/audio',json={'audio_stream':stream,'channel':'mix'}).status_code==200
+    assert client.get(f'/api/projects/{pid}/video',headers={'Range':'bytes=0-99'}).status_code in (200,206)
+    assert client.get(f'/api/projects/{pid}/preview').status_code == 200
+    assert client.get(f'/api/projects/{pid}/preview').content
+    assert client.post(f'/api/projects/{pid}/segments',json={'start':2,'end':1,'japanese':'日本語'}).status_code==422
+    assert client.post(f'/api/projects/{pid}/segments',json={'start':1,'end':5,'japanese':'日本語'}).status_code==422
+    r=client.post(f'/api/projects/{pid}/segments',json={'start':0,'end':1.5,'japanese':'今日[きょう]は晴[は]れ','vietnamese':'Hôm nay trời nắng','flagged':True})
+    assert r.status_code==201,r.text
+    sid=r.json()['id']
+    assert len(client.get(f'/api/projects/{pid}').json()['segments'])==1
+    assert '今日' in client.get(f'/api/projects/{pid}/export/ass').text
+    assert 'Hôm nay trời nắng' in client.get(f'/api/projects/{pid}/export/csv').text
+    rendered=client.get(f'/api/projects/{pid}/render')
+    assert rendered.status_code==200, rendered.text[:200] if rendered.status_code!=200 else ''
+    assert rendered.content[:4] != b''
+    assert client.get(f'/api/projects/{pid}/export/json').json()['segments'][0]['flagged']
+    body=r.json();body['flagged']=False
+    assert client.put(f'/api/projects/{pid}/segments/{sid}',json=body).json()['flagged'] is False
+    assert client.delete(f'/api/projects/{pid}/segments/{sid}').status_code==204
+    assert client.get(f'/api/projects/{pid}').json()['segments']==[]
+
+def test_invalid_upload_and_worker_unavailable():
+    assert client.post('/api/projects',data={'name':'wrong'},files={'file':('x.txt',b'x')}).status_code==415
+    assert client.post('/api/projects',data={'name':'broken'},files={'file':('x.mp4',b'invalid')}).status_code==422
+    pid=create()['id']
+    response=client.post(f'/api/projects/{pid}/process',json={'mode':'subtitle'})
+    assert response.status_code==503
+    assert 'not configured' in response.json()['detail']
+    assert client.get('/api/projects/unknown').status_code==404
+
+def test_worker_contract_and_quality_gate(tmp_path, monkeypatch):
+    script=tmp_path/'worker.py'
+    script.write_text('''#!/usr/bin/env python3
+import json, sys
+payload=json.load(sys.stdin)
+assert payload['audio'].endswith('-audio.wav')
+print(json.dumps({'segments':[{'start':0.1,'end':1.2,'japanese':'今日[きょう]はいい天気です。','vietnamese':'','timing':[]}]}))
+''',encoding='utf-8')
+    if os.name == 'nt':
+        worker = tmp_path / 'worker.cmd'
+        worker.write_text(f'@echo off\r\n"{sys.executable}" "{script}"\r\n', encoding='utf-8')
+    else:
+        worker = script
+        worker.chmod(0o755)
+    monkeypatch.setenv('KOTOBA_WORKER',str(worker))
+    pid=create()['id']
+    result=client.post(f'/api/projects/{pid}/process',json={'mode':'verbatim','translation':'local'})
+    assert result.status_code==200,result.text
+    assert len(result.json()['segments'])==1
+    assert result.json()['segments'][0]['flagged'] is True
+    assert result.json()['status']=='complete'
+
+def test_pipeline_settings_and_provider_diagnostics():
+    defaults=client.get('/api/settings')
+    assert defaults.status_code==200
+    assert defaults.json()['vad']=='firered'
+    saved=client.put('/api/settings',json={**defaults.json(),'vad':'silero','diarization':'disabled','translation':'none'})
+    assert saved.status_code==200
+    assert client.get('/api/settings').json()['vad']=='silero'
+    assert client.put('/api/settings',json={**defaults.json(),'vad':'unexpected'}).status_code==422
+    listed=client.get('/api/providers')
+    assert listed.status_code==200
+    assert {'firered','silero','webrtc','nemotron','pyannote','ruby','qwen-aligner','hy-mt3'} <= {p['id'] for p in listed.json()['providers']}
+    assert client.post('/api/providers/unlisted/install').status_code==404
+    assert client.get('/api/installations/unlisted').status_code==404

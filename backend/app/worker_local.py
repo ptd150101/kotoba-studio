@@ -1,0 +1,223 @@
+"""Optional local inference worker. Install model dependencies and weights separately.
+
+Reads one request on stdin, writes one JSON object on stdout. Diagnostics go to stderr.
+"""
+from __future__ import annotations
+import gc
+import json
+import os
+import re
+import sys
+import tempfile
+import wave
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+RATE = 16000
+MODEL_ROOT = Path(os.environ.get('KOTOBA_DATA', Path(__file__).resolve().parents[1] / 'data')) / 'models'
+
+def read_wav(path):
+    import numpy as np
+    with wave.open(str(path),'rb') as wav:
+        if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) != (RATE, 1, 2):
+            raise ValueError('Expected 16 kHz 16-bit mono WAV')
+        audio=np.frombuffer(wav.readframes(wav.getnframes()),dtype='<i2').astype('float32')/32768
+    return audio
+
+def write_wav(path, samples):
+    import numpy as np
+    with wave.open(str(path),'wb') as wav:
+        wav.setnchannels(1);wav.setsampwidth(2);wav.setframerate(RATE)
+        wav.writeframes((np.clip(samples,-1,1)*32767).astype('<i2').tobytes())
+
+def vad_intervals(path, mode, duration):
+    if mode == 'firered':
+        from fireredvad import FireRedVad, FireRedVadConfig
+        model_dir=os.environ.get('FIRERED_MODEL_DIR') or str(MODEL_ROOT / 'firered' / 'VAD')
+        if not model_dir:
+            raise RuntimeError('Set FIRERED_MODEL_DIR to the downloaded FireRedVAD/VAD folder')
+        config=FireRedVadConfig(use_gpu=False,smooth_window_size=5,speech_threshold=.4,
+          min_speech_frame=20,max_speech_frame=2000,min_silence_frame=20,merge_silence_frame=0,
+          extend_speech_frame=0,chunk_max_frame=30000)
+        vad=FireRedVad.from_pretrained(model_dir,config)
+        result,_=vad.detect(str(path))
+        raw=result['timestamps']
+    elif mode == 'silero':
+        import torch
+        from silero_vad import load_silero_vad, get_speech_timestamps
+        audio=read_wav(path)
+        model=load_silero_vad()
+        raw=[(v['start']/RATE,v['end']/RATE) for v in get_speech_timestamps(torch.from_numpy(audio),model,sampling_rate=RATE)]
+    elif mode == 'webrtc':
+        import webrtcvad
+        detector=webrtcvad.Vad(2)
+        frame_samples=RATE*30//1000
+        with wave.open(str(path),'rb') as wav:
+            pcm=wav.readframes(wav.getnframes())
+        raw=[];begin=None;last_end=0
+        for offset in range(0,len(pcm)-frame_samples*2+1,frame_samples*2):
+            end=(offset//2+frame_samples)/RATE
+            speech=detector.is_speech(pcm[offset:offset+frame_samples*2],RATE)
+            if speech and begin is None:begin=offset/2/RATE
+            if not speech and begin is not None:
+                raw.append((begin,end));begin=None
+            last_end=end
+        if begin is not None:raw.append((begin,last_end))
+    else:
+        raise RuntimeError(f'VAD backend {mode} is not installed; select FireRed or Silero')
+    # Padding, then join brief silences. Split long runs with overlap.
+    padded=[]
+    for start,end in raw:
+        start=max(0,float(start)-.25);end=min(duration,float(end)+.25)
+        if padded and start-padded[-1][1] <= .35:
+            padded[-1]=(padded[-1][0],max(end,padded[-1][1]))
+        else:
+            padded.append((start,end))
+    chunks=[]
+    for start,end in padded:
+        while end-start>15:
+            chunks.append((start,start+15))
+            start+=14.4
+        if end-start>.12:chunks.append((start,end))
+    return chunks
+
+def diarize(path, mode, audio):
+    if mode == 'disabled':return [],False
+    import torch
+    turns=[]
+    if mode in ('nemotron','auto'):
+        try:
+            from transformers import AutoProcessor, AutoModelForAudioFrameClassification
+            model_id=str(MODEL_ROOT / 'nemotron') if (MODEL_ROOT / 'nemotron').exists() else 'nvidia/Nemotron-3-Diarization'
+            processor=AutoProcessor.from_pretrained(model_id)
+            model=AutoModelForAudioFrameClassification.from_pretrained(model_id,device_map='auto')
+            inputs=processor(audio,sampling_rate=RATE).to(model.device,dtype=model.dtype)
+            with torch.inference_mode():logits=model(**inputs).logits
+            turns=[(float(t['Start']),float(t['End']),str(t['Speaker'])) for t in processor.extract_speaker_dict(logits,inputs.attention_mask)[0]]
+            del model,processor,inputs,logits;gc.collect()
+            if torch.cuda.is_available():torch.cuda.empty_cache()
+            count=len({t[2] for t in turns})
+            if count<8 or mode=='nemotron':return turns,count>=8
+        except (ImportError, OSError, ValueError, AttributeError) as exc:
+            if mode=='nemotron':
+                raise RuntimeError('Nemotron requires a newer Transformers release than qwen-asr supports in this environment; choose Auto or Disabled.') from exc
+            # Auto can still use pyannote if authorized, otherwise mark the
+            # transcript for review rather than aborting the entire video.
+            if not os.environ.get('HF_TOKEN'):return [],True
+    if mode in ('pyannote','auto'):
+        from pyannote.audio import Pipeline
+        token=os.environ.get('HF_TOKEN')
+        if not token:
+            if mode=='auto':return turns,True
+            raise RuntimeError('Accept the pyannote model terms and set HF_TOKEN')
+        model_id=str(MODEL_ROOT / 'pyannote') if (MODEL_ROOT / 'pyannote').exists() else 'pyannote/speaker-diarization-community-1'
+        pipeline=Pipeline.from_pretrained(model_id,token=token)
+        output=pipeline(str(path))
+        turns=[(float(t.start),float(t.end),str(spk)) for t,spk in output.speaker_diarization]
+        del pipeline;gc.collect()
+        if torch.cuda.is_available():torch.cuda.empty_cache()
+        return turns,False
+    return [],False
+
+def speaker_for(turns,start,end):
+    overlap={}
+    for a,b,who in turns:
+        weight=max(0,min(end,b)-max(start,a))
+        overlap[who]=overlap.get(who,0)+weight
+    return max(overlap,key=overlap.get) if overlap and max(overlap.values())>.05 else ''
+
+def clean_ruby(text):
+    return re.sub(r'([々〆〇ヶ一-龯]+)\[([^\[\]]+)\]',r'\1',text)
+
+def translate(text, context):
+    url=os.environ.get('KOTOBA_TRANSLATION_URL','http://127.0.0.1:8081/v1/chat/completions')
+    prompt='Translate the following Japanese text into Vietnamese. Only output the translated result, without explanation.\n'
+    if context:prompt+=f'Previous sentence for context: {context}\n'
+    prompt+=f'Text to translate: {text}'
+    payload={'model':os.environ.get('KOTOBA_TRANSLATION_MODEL','hy-mt3'),
+             'messages':[{'role':'user','content':prompt}], 'temperature':.3,'max_tokens':300}
+    request=Request(url,data=json.dumps(payload).encode(),headers={'Content-Type':'application/json'})
+    with urlopen(request,timeout=180) as response:
+        return json.load(response)['choices'][0]['message']['content'].strip()
+
+def local_translator():
+    import torch
+    from transformers import AutoTokenizer, AutoModelForCausalLM
+    directory=MODEL_ROOT / 'hy-transformers'
+    if not directory.exists():
+        raise RuntimeError('Hy-MT3 Transformers model missing; rerun scripts/setup-windows.cmd')
+    tokenizer=AutoTokenizer.from_pretrained(str(directory),trust_remote_code=True)
+    model=AutoModelForCausalLM.from_pretrained(str(directory),dtype=torch.float16,device_map='cuda:0',trust_remote_code=True)
+    model.eval()
+    def infer(text,context):
+        prompt='Translate the following Japanese text into Vietnamese. Only output the translated result without explanation:\n'+text
+        if context:prompt='Previous sentence for context: '+context+'\n'+prompt
+        inputs=tokenizer.apply_chat_template([{'role':'user','content':prompt}],add_generation_prompt=True,return_tensors='pt').to(model.device)
+        with torch.inference_mode():
+            output=model.generate(**inputs,max_new_tokens=300,do_sample=False)
+        return tokenizer.decode(output[0][inputs['input_ids'].shape[-1]:],skip_special_tokens=True).strip()
+    return infer
+
+def run(request):
+    import torch
+    from huggingface_hub import snapshot_download
+    from qwen_asr import Qwen3ASRModel,Qwen3ForcedAligner
+    path=Path(request['audio']); settings=request['settings'];audio=read_wav(path)
+    duration=len(audio)/RATE
+    windows=vad_intervals(path,settings.get('vad','firered'),duration)
+    if not windows:return {'segments':[]}
+    turns,limit_hit=diarize(path,settings.get('diarization','auto'),audio)
+    distinct={t[2] for t in turns}
+    # In the automatic mode, single-speaker videos do not show a redundant label.
+    show_speaker=len(distinct)>1
+    mode=settings.get('mode','subtitle')
+    repo=str(MODEL_ROOT / 'ruby') if (MODEL_ROOT / 'ruby' / mode).exists() else snapshot_download('hshispeech/Ruby-ASR-1.7B',allow_patterns=[f'{mode}/*'])
+    model=Qwen3ASRModel.from_pretrained(f'{repo}/{mode}',dtype=torch.float16,device_map='cuda')
+    segments=[]
+    with tempfile.TemporaryDirectory() as temporary:
+        for i,(start,end) in enumerate(windows):
+            chunk=Path(temporary)/f'candidate-{i}.wav'
+            write_wav(chunk,audio[round(start*RATE):round(end*RATE)])
+            japanese=model.transcribe(audio=str(chunk))[0].text.strip()
+            if not japanese:continue
+            chunk.rename(Path(temporary)/f'{len(segments)}.wav')
+            # Overlapping VAD windows can produce duplicate phrases; keep reviewable output.
+            segments.append({'start':round(start,3),'end':round(end,3),'japanese':japanese,
+               'vietnamese':'','speaker':speaker_for(turns,start,end) if show_speaker else '',
+               'flagged':limit_hit or (i>0 and start<windows[i-1][1]),'timing':[]})
+        del model;gc.collect()
+        if torch.cuda.is_available():torch.cuda.empty_cache()
+        aligner_id=str(MODEL_ROOT / 'qwen-aligner') if (MODEL_ROOT / 'qwen-aligner').exists() else 'Qwen/Qwen3-ForcedAligner-0.6B'
+        aligner=Qwen3ForcedAligner.from_pretrained(aligner_id,dtype=torch.float16,device_map='cuda:0')
+        for i,s in enumerate(segments):
+            chunk=Path(temporary)/f'{i}.wav'
+            try:
+                aligned=aligner.align(audio=str(chunk),text=clean_ruby(s['japanese']),language='Japanese')[0]
+                s['timing']=[{'text':w.text,'start':round(s['start']+float(w.start_time),3),
+                             'end':round(s['start']+float(w.end_time),3)} for w in aligned]
+            except Exception as exc:
+                print(f'Align failed on line {i}: {exc}',file=sys.stderr)
+                s['flagged']=True
+        del aligner;gc.collect()
+        if torch.cuda.is_available():torch.cuda.empty_cache()
+    if settings.get('translation','local')!='none':
+        fallback=None
+        previous=''
+        for i,s in enumerate(segments):
+            clean=clean_ruby(s['japanese'])
+            try:
+                try:s['vietnamese']=translate(clean,previous)
+                except Exception:
+                    if fallback is None:fallback=local_translator()
+                    s['vietnamese']=fallback(clean,previous)
+            except Exception as exc:
+                print(f'Translation failed on line {i}: {exc}',file=sys.stderr)
+                s['flagged']=True
+            previous=clean
+    return {'segments':segments}
+
+if __name__=='__main__':
+    try:print(json.dumps(run(json.load(sys.stdin)),ensure_ascii=False))
+    except Exception as exc:
+        print(f'Worker failed: {exc}',file=sys.stderr)
+        sys.exit(1)
