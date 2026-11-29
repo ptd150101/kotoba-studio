@@ -11,7 +11,7 @@ test('language popup is anchored below the same trigger in every locale', async 
     await page.getByRole('button',{name:/Giao diện|Appearance|表示/}).click();
    const placements:number[]=[];
    for(const [code,label] of [['vi','Tiếng Việt'],['en','English'],['ja','日本語']] as const){
-    const trigger=page.getByRole('combobox',{name:/Ngôn ngữ|Language|言語/});
+    const trigger=page.locator('button.ui-select-language');
     await trigger.click();
     const anchor=await trigger.boundingBox();
     const menu=await page.getByRole('listbox').boundingBox();
