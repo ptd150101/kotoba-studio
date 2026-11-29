@@ -59,3 +59,19 @@
 .astryx-upload .dropzone{width:100%;min-height:145px}
 .astryx-upload .field-label{display:block;margin-top:var(--spacing-4)}
 .astryx-upload .modal-footer{margin-top:var(--spacing-5)}
+
+.hf-token-dialog{position:fixed;inset:0;margin:auto;width:min(460px,calc(100vw - 32px));max-height:calc(100dvh - 32px);overflow:auto;border:1px solid var(--border,#49445f);border-radius:20px;background:var(--surface,#201e30);color:var(--text,#fff);box-shadow:0 28px 80px #0008;padding:0;z-index:1000}
+.hf-token-dialog::backdrop{background:rgba(6,6,19,.7);backdrop-filter:blur(5px)}
+.hf-token-form{display:flex;flex-direction:column;gap:14px;padding:28px}
+.hf-token-form h2{font-size:20px;margin:0}
+.hf-token-form p,.hf-token-form small{margin:0;line-height:1.5;color:var(--muted,#a6a4bc)}
+.hf-token-form a{color:#a692ff;align-self:flex-start}
+.hf-token-form label{font-weight:650;margin-top:6px}
+.hf-token-form input{width:100%;min-height:44px;padding:10px 13px;border:1px solid #656077;border-radius:10px;background:var(--background,#141321);color:var(--text,#fff);font:inherit;box-sizing:border-box}
+.hf-token-form input:focus-visible{outline:2px solid #9d80ff;outline-offset:2px}
+.hf-token-form .hf-token-error{color:#ff988c}
+.hf-token-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:10px}
+.hf-token-actions button{min-height:40px;border-radius:10px;padding:0 15px;font:inherit;cursor:pointer}
+.hf-token-actions button:first-child{border:1px solid #656077;background:transparent;color:inherit}
+.hf-token-actions button:last-child{border:0;background:#7560dc;color:#fff;font-weight:650}
+.hf-token-actions button:disabled{opacity:.55;cursor:default}
