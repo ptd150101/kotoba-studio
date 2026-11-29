@@ -128,6 +128,10 @@ def install_provider(identifier: str, request: Request):
     except RuntimeError as exc:
         raise HTTPException(409, str(exc)) from exc
 
+@app.get('/api/installations')
+def installation_jobs():
+    return {'jobs': [job.copy() for job in providers.JOBS.values()]}
+
 @app.get('/api/installations/{job_id}')
 def installation_status(job_id: str):
     if job_id not in providers.JOBS:
