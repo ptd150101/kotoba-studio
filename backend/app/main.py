@@ -623,7 +623,7 @@ def export(pid: str, format: str):
     raise HTTPException(404,'Unknown export format')
 
 @app.get('/api/projects/{pid}/render')
-def render_video(pid: str):
+def render_video(pid: str, preview: bool = False):
     project = project_or_404(pid)
     segments = get_project(pid)['segments']
     if not segments:
@@ -645,5 +645,7 @@ def render_video(pid: str):
         except subprocess.TimeoutExpired:
             raise HTTPException(504, 'Rendering timed out')
         if done.returncode == 0:
+            if preview:
+                return FileResponse(output,media_type='video/mp4',headers={'Content-Disposition':'inline'})
             return FileResponse(output,media_type='video/mp4',filename='kotoba-lesson.mp4')
     raise HTTPException(500, 'Rendering failed: ' + done.stderr[-400:])

@@ -44,6 +44,9 @@ def test_video_upload_audio_segment_and_exports():
     rendered=client.get(f'/api/projects/{pid}/render')
     assert rendered.status_code==200, rendered.text[:200] if rendered.status_code!=200 else ''
     assert rendered.content[:4] != b''
+    preview=client.get(f'/api/projects/{pid}/render?preview=true')
+    assert preview.status_code==200
+    assert preview.headers['content-disposition']=='inline'
     assert client.get(f'/api/projects/{pid}/export/json').json()['segments'][0]['flagged']
     body=r.json();body['flagged']=False
     assert client.put(f'/api/projects/{pid}/segments/{sid}',json=body).json()['flagged'] is False
