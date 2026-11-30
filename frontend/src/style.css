@@ -91,3 +91,27 @@
 .lesson-delete:focus-visible,.lesson-detail-delete:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .delete-dialog{padding:20px}
 .delete-dialog p{color:var(--sub);line-height:1.55;margin:16px 0}
+
+/* Keep captions readable over bright, dark, and detailed footage. */
+.video-stage .subtitle-overlay{
+ left:50%;right:auto;bottom:5%;transform:translateX(-50%);
+ width:max-content;max-width:calc(100% - 32px);
+ padding:8px 16px 10px;border-radius:12px;
+ background:rgba(10,13,22,.78);text-align:center;
+ box-shadow:0 2px 16px rgba(0,0,0,.35);
+ text-shadow:none;
+}
+.video-stage .jp-overlay{font-size:clamp(18px,2.35vw,27px);line-height:1.5;overflow-wrap:normal}
+.video-stage .karaoke-page{display:grid;justify-items:center;gap:0;max-width:100%}
+.video-stage .jp-overlay .karaoke-wrap{display:inline-grid;width:max-content;max-width:100%;white-space:nowrap;overflow:visible}
+.video-stage .jp-overlay .karaoke-base,.video-stage .jp-overlay .karaoke-active{grid-area:1/1;display:block;color:#fff;font-weight:700;-webkit-text-stroke:1.3px #080b13;paint-order:stroke fill;text-shadow:0 2px 3px #000}
+.video-stage .jp-overlay .karaoke-base{color:#f3f5f7}
+.video-stage .jp-overlay .karaoke-active{color:#ffe17b;clip-path:inset(0 calc(100% - var(--karaoke-progress,0%)) 0 0);transition:clip-path 80ms linear;pointer-events:none}
+.video-stage .jp-overlay .karaoke-base rt,.video-stage .jp-overlay .karaoke-active rt{color:inherit;-webkit-text-stroke:.6px #080b13;text-shadow:0 1px 2px #000}
+.video-stage .vi-overlay{font-size:clamp(13px,1.4vw,17px);line-height:1.35;color:#fff;-webkit-text-stroke:.5px #080b13;text-shadow:0 1px 2px #000;max-width:70ch;margin:4px auto 0}
+@media(max-width:600px){
+ .video-stage .subtitle-overlay{max-width:calc(100% - 16px);padding:5px 8px 7px}
+ .video-stage .jp-overlay{font-size:clamp(15px,4.5vw,20px)}
+ .video-stage .vi-overlay{font-size:12px}
+}
+@media(prefers-reduced-motion:reduce){.video-stage .jp-overlay .karaoke-active{transition:none}}
