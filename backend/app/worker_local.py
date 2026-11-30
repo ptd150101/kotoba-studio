@@ -18,6 +18,11 @@ from .hf_credentials import get_token
 RATE = 16000
 MODEL_ROOT = Path(os.environ.get('KOTOBA_DATA', Path(__file__).resolve().parents[1] / 'data')) / 'models'
 
+def report(stage, progress, completed=0, total=0, detail=''):
+    print('KOTOBA_PROGRESS '+json.dumps({'stage':stage,'progress':progress,'completed':completed,
+                                          'total':total,'detail':detail},ensure_ascii=False),
+          file=sys.stderr,flush=True)
+
 def read_wav(path):
     import numpy as np
     with wave.open(str(path),'rb') as wav:
@@ -182,18 +187,25 @@ def run(request):
             return {'timing':[{'text':word.text,'start':round(start+float(word.start_time),3),
                                'end':round(start+float(word.end_time),3)} for word in aligned]}
     duration=len(audio)/RATE
+    report('vad',21)
     windows=vad_intervals(path,settings.get('vad','firered'),duration)
+    report('vad',28,total=len(windows))
     if not windows:return {'segments':[]}
+    report('diarization',30)
     turns,limit_hit=diarize(path,settings.get('diarization','auto'),audio)
+    report('diarization',38,detail=f'{len(set(t[2] for t in turns))} speakers')
     distinct={t[2] for t in turns}
     # In the automatic mode, single-speaker videos do not show a redundant label.
     show_speaker=len(distinct)>1
     mode=settings.get('mode','subtitle')
+    report('ruby-model',40,detail='Loading Ruby-ASR model')
     repo=str(MODEL_ROOT / 'ruby') if (MODEL_ROOT / 'ruby' / mode).exists() else snapshot_download('hshispeech/Ruby-ASR-1.7B',allow_patterns=[f'{mode}/*'])
     model=Qwen3ASRModel.from_pretrained(f'{repo}/{mode}',dtype=torch.float16,device_map='cuda')
+    report('asr',42,total=len(windows))
     segments=[]
     with tempfile.TemporaryDirectory() as temporary:
         for i,(start,end) in enumerate(windows):
+            report('asr',42+round(27*i/len(windows)),i,len(windows))
             chunk=Path(temporary)/f'candidate-{i}.wav'
             write_wav(chunk,audio[round(start*RATE):round(end*RATE)])
             japanese=model.transcribe(audio=str(chunk))[0].text.strip()
@@ -203,10 +215,13 @@ def run(request):
             segments.append({'start':round(start,3),'end':round(end,3),'japanese':japanese,
                'vietnamese':'','speaker':speaker_for(turns,start,end) if show_speaker else '',
                'flagged':limit_hit or (i>0 and start<windows[i-1][1]),'timing':[]})
+            report('asr',42+round(27*(i+1)/len(windows)),i+1,len(windows))
         del model;gc.collect()
         if torch.cuda.is_available():torch.cuda.empty_cache()
+        report('aligner-model',70,detail='Loading forced aligner')
         aligner_id=str(MODEL_ROOT / 'qwen-aligner') if (MODEL_ROOT / 'qwen-aligner').exists() else 'Qwen/Qwen3-ForcedAligner-0.6B'
         aligner=Qwen3ForcedAligner.from_pretrained(aligner_id,dtype=torch.float16,device_map='cuda:0')
+        report('alignment',72,total=len(segments))
         for i,s in enumerate(segments):
             chunk=Path(temporary)/f'{i}.wav'
             try:
@@ -216,9 +231,11 @@ def run(request):
             except Exception as exc:
                 print(f'Align failed on line {i}: {exc}',file=sys.stderr)
                 s['flagged']=True
+            report('alignment',72+round(10*(i+1)/max(1,len(segments))),i+1,len(segments))
         del aligner;gc.collect()
         if torch.cuda.is_available():torch.cuda.empty_cache()
     if settings.get('translation','local')!='none':
+        report('translation',83,total=len(segments))
         fallback=None
         previous=''
         for i,s in enumerate(segments):
@@ -232,6 +249,7 @@ def run(request):
                 print(f'Translation failed on line {i}: {exc}',file=sys.stderr)
                 s['flagged']=True
             previous=clean
+            report('translation',83+round(6*(i+1)/max(1,len(segments))),i+1,len(segments))
     return {'segments':segments}
 
 if __name__=='__main__':
