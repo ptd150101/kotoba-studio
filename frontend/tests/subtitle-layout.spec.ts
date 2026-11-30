@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { test, expect } from '@playwright/test';
-import { subtitleLines } from '../src/subtitle-layout';
+import { subtitleLines, subtitlePages } from '../src/subtitle-layout';
 
 test('long Ruby subtitles paginate into at most two short lines', () => {
  const source='兄[あに]は大学[だいがく]で英語[えいご]を勉強[べんきょう]していますから英語[えいご]が上手[じょうず]です。皆[みな]さんこんにちは。';
@@ -12,6 +12,16 @@ test('long Ruby subtitles paginate into at most two short lines', () => {
   expect([...line.text.replace(/([々〆〇ヶ一-龯]+)\[[^\[\]]+\]/g,'$1')].length).toBeLessThanOrEqual(13);
  }
  for (let i=0;i<lines.length;i+=2) expect(lines.slice(i,i+2).length).toBeLessThanOrEqual(2);
+});
+
+test('balances a two-line cue without a one-character tail', () => {
+ const source='兄[あに]は大学[だいがく]で英語[えいご]を勉強[べんきょう]していますから英語[えいご]が上手[じょうず]です。';
+ const pages=subtitlePages(source,21);
+ expect(pages.length).toBe(1);
+ expect(pages[0].lines).toHaveLength(2);
+ const lengths=pages[0].lines.map(line=>[...line.text.replace(/([々〆〇ヶ一-龯]+)\[[^\[\]]+\]/g,'$1')].length);
+ expect(Math.abs(lengths[0]-lengths[1])).toBeLessThanOrEqual(8);
+ expect(Math.min(...lengths)).toBeGreaterThan(5);
 });
 
 test('karaoke keeps two registered layers and a dark caption panel', async ({page}) => {
