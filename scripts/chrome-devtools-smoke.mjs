@@ -1,0 +1,48 @@
+/** Smoke checks through the official Chrome DevTools MCP CLI. */
+import {execFileSync} from 'node:child_process';
+import {mkdirSync} from 'node:fs';
+
+const cli='chrome-devtools';
+function tool(name,...args){
+ const result=execFileSync(cli,[name,...args],{encoding:'utf8',timeout:90000});
+ if(/Error calling tool|Error:/.test(result))throw Error(`${name}: ${result}`);
+ return result;
+}
+function probe(source){
+ const output=tool('evaluate_script',`() => 'KOTOBA_PROBE:' + JSON.stringify((${source})())`,'--pageId','1');
+ const match=output.match(/KOTOBA_PROBE:(\{[^\n]*?\})(?:"|\n|$)/);
+ if(!match)throw Error(`Cannot parse DevTools result: ${output}`);
+ return JSON.parse(match[1].replace(/\\"/g,'"'));
+}
+function inspect(label){
+ const state=probe(`() => ({ready:!!document.querySelector('.topbar'),overflow:document.documentElement.scrollWidth > innerWidth + 1,width:innerWidth,heading:document.querySelector('h1')?.textContent,consoleError:document.querySelector('#vite-error-overlay')?.textContent || ''})`);
+ console.log(label,JSON.stringify(state));
+ if(!state.ready||state.overflow||state.consoleError)throw Error(`Layout failure: ${label}`);
+}
+function snapshot(){return tool('take_snapshot','1')}
+function clickNamed(kind,name){
+ const line=snapshot().split('\n').find(line=>line.includes(kind)&&line.includes(name)&&/uid=/.test(line));
+ if(!line)throw Error(`Could not find ${kind} ${name} in DevTools snapshot`);
+ const uid=line.match(/uid=([^ ]+)/)?.[1];
+ if(!uid)throw Error(`Missing uid: ${line}`);
+ tool('click','1',uid);
+}
+
+const url=process.env.KOTOBA_TEST_URL||'http://127.0.0.1:5173/';
+tool('navigate_page','1','--url',url);
+inspect('desktop Vietnamese');
+for(const [label,option] of [['English','English'],['Japanese','日本語'],['Vietnamese','Tiếng Việt']]){
+ clickNamed('combobox','Ngôn ngữ');
+ clickNamed('option',option);
+ inspect(`desktop ${label}`);
+}
+tool('resize_page','1','390','844');
+inspect('mobile Vietnamese');
+clickNamed('combobox','Ngôn ngữ');
+clickNamed('option','日本語');
+inspect('mobile Japanese');
+mkdirSync('frontend/visual-results',{recursive:true});
+console.log(tool('take_screenshot','1','--filePath','frontend/visual-results/chrome-devtools-mobile.png').slice(0,200));
+const consoleLog=tool('list_console_messages','1');
+if(/error\b/i.test(consoleLog)&&!/0 error/i.test(consoleLog))throw Error(`Browser console: ${consoleLog}`);
+console.log('Chrome DevTools MCP smoke checks passed');
