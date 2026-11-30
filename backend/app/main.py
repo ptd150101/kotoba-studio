@@ -10,6 +10,8 @@ import sqlite3
 import subprocess
 import uuid
 import zipfile
+import threading
+import time
 from pathlib import Path
 from contextlib import contextmanager
 
@@ -47,6 +49,49 @@ with database() as db:
       timing TEXT DEFAULT '[]', flagged INTEGER DEFAULT 0,
       FOREIGN KEY(project_id) REFERENCES projects(id))""")
     db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    db.execute("""CREATE TABLE IF NOT EXISTS processing_jobs (
+      id TEXT PRIMARY KEY, project_id TEXT NOT NULL, state TEXT NOT NULL,
+      step TEXT NOT NULL, progress INTEGER NOT NULL DEFAULT 0, error TEXT DEFAULT '',
+      settings TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+    db.execute("UPDATE processing_jobs SET state='interrupted',error='Application restarted; retry processing' WHERE state IN ('queued','running','cancelling')")
+
+JOB_LOCK = threading.RLock()
+RUNNING: dict[str, subprocess.Popen] = {}
+CANCELLED: set[str] = set()
+
+def job_row(job_id):
+    with database() as db:
+        row = db.execute('SELECT * FROM processing_jobs WHERE id=?', (job_id,)).fetchone()
+    if row is None:
+        raise HTTPException(404, 'Processing job not found')
+    return dict(row)
+
+def job_update(job_id, state, step, progress, error=''):
+    with database() as db:
+        db.execute('UPDATE processing_jobs SET state=?,step=?,progress=?,error=? WHERE id=?',
+                   (state,step,progress,error,job_id))
+
+def run_step(job_id, cmd, *, timeout, input_text=None, env=None):
+    with JOB_LOCK:
+        if job_id in CANCELLED:
+            raise InterruptedError('Cancelled')
+        process = subprocess.Popen(cmd, stdin=subprocess.PIPE if input_text is not None else None,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                   encoding='utf-8', errors='replace', env=env)
+        RUNNING[job_id] = process
+    try:
+        output, errors = process.communicate(input=input_text, timeout=timeout)
+        if job_id in CANCELLED:
+            raise InterruptedError('Cancelled')
+        if process.returncode:
+            raise RuntimeError((errors or 'Process failed')[-500:])
+        return output
+    except subprocess.TimeoutExpired as exc:
+        process.kill(); process.communicate()
+        raise RuntimeError('Processing timed out') from exc
+    finally:
+        with JOB_LOCK:
+            RUNNING.pop(job_id, None)
 
 def project_or_404(pid: str):
     with database() as db:
@@ -166,6 +211,27 @@ def configure_huggingface_token(credentials: HuggingFaceCredential, request: Req
 @app.get('/api/health')
 def health():
     return {"ok": True, "ffmpeg": bool(shutil.which('ffmpeg'))}
+
+@app.get('/api/diagnostics')
+def diagnostics():
+    import importlib.util
+    disk = shutil.disk_usage(ROOT)
+    result = {'ffmpeg': bool(shutil.which('ffmpeg')), 'ffprobe': bool(shutil.which('ffprobe')),
+              'free_gb': round(disk.free / 1024**3, 1), 'worker': bool(os.environ.get('KOTOBA_WORKER')),
+              'providers': {key: providers.status(ROOT,key)['state'] for key in providers.SPECS}}
+    if importlib.util.find_spec('torch'):
+        try:
+            import torch
+            result['cuda'] = torch.cuda.is_available()
+            if result['cuda']:
+                props = torch.cuda.get_device_properties(0)
+                result['gpu'] = props.name
+                result['vram_gb'] = round(props.total_memory / 1024**3, 1)
+        except Exception as exc:
+            result['cuda_error'] = str(exc)[:200]
+    else:
+        result['cuda'] = False
+    return result
 
 @app.get('/api/projects')
 def projects():
@@ -293,7 +359,7 @@ def delete_segment(pid: str, sid: str):
         db.execute('DELETE FROM segments WHERE project_id=? AND id=?',(pid,sid))
     return Response(status_code=204)
 
-@app.post('/api/projects/{pid}/process')
+@app.post('/api/projects/{pid}/process', status_code=202)
 def process(pid: str, request: PipelineRequest):
     project = project_or_404(pid)
     if request.mode not in ('subtitle','verbatim') or request.vad not in OPTIONS['vad'] or request.diarization not in OPTIONS['diarization'] or request.translation not in OPTIONS['translation']:
@@ -301,27 +367,72 @@ def process(pid: str, request: PipelineRequest):
     worker = os.environ.get('KOTOBA_WORKER')
     if not worker:
         raise HTTPException(503, 'AI worker is not configured. Add transcript segments manually or configure KOTOBA_WORKER.')
+    with JOB_LOCK:
+        with database() as db:
+            existing = db.execute("SELECT id FROM processing_jobs WHERE project_id=? AND state IN ('queued','running','cancelling')", (pid,)).fetchone()
+            if existing:
+                raise HTTPException(409, 'This video is already processing')
+            job_id = str(uuid.uuid4())
+            db.execute('INSERT INTO processing_jobs(id,project_id,state,step,settings) VALUES(?,?,?,?,?)',
+                       (job_id,pid,'queued','queued',request.model_dump_json()))
+        threading.Thread(target=_process_job, args=(job_id,pid,request,worker), daemon=True).start()
+    return job_row(job_id)
+
+@app.get('/api/projects/{pid}/jobs')
+def project_jobs(pid: str):
+    project_or_404(pid)
+    with database() as db:
+        return [dict(r) for r in db.execute('SELECT * FROM processing_jobs WHERE project_id=? ORDER BY created_at DESC,rowid DESC LIMIT 10',(pid,))]
+
+@app.get('/api/projects/{pid}/jobs/{job_id}')
+def processing_status(pid: str, job_id: str):
+    row = job_row(job_id)
+    if row['project_id'] != pid:
+        raise HTTPException(404, 'Processing job not found')
+    return row
+
+@app.post('/api/projects/{pid}/jobs/{job_id}/cancel')
+def cancel_job(pid: str, job_id: str):
+    row = processing_status(pid, job_id)
+    if row['state'] not in ('queued','running','cancelling'):
+        raise HTTPException(409, 'Job is already finished')
+    with JOB_LOCK:
+        CANCELLED.add(job_id)
+        process = RUNNING.get(job_id)
+        if process:
+            process.kill()
+        job_update(job_id,'cancelling',row['step'],row['progress'])
+    return job_row(job_id)
+
+def _process_job(job_id: str, pid: str, request: PipelineRequest, worker: str):
+    try:
+        _process_job_inner(job_id,pid,request,worker)
+    except InterruptedError:
+        job_update(job_id,'cancelled','cancelled',0)
+    except Exception as exc:
+        job_update(job_id,'failed','failed',0,str(exc)[-600:])
+    finally:
+        with JOB_LOCK:
+            CANCELLED.discard(job_id)
+
+def _process_job_inner(job_id: str, pid: str, request: PipelineRequest, worker: str):
+    project = project_or_404(pid)
+    job_update(job_id,'running','audio',5)
     audio = ROOT / (pid + '-audio.wav')
     audio_map = f"0:{project['audio_stream']}"
     cmd = ['ffmpeg','-y','-v','error','-i',project['video_path'],'-map',audio_map]
     if project['channel'] != 'mix':
         cmd += ['-af', f"pan=mono|c0=c{'0' if project['channel']=='left' else '1'}"]
     cmd += ['-ac','1','-ar','16000','-c:a','pcm_s16le',str(audio)]
-    done = subprocess.run(cmd,capture_output=True,text=True,timeout=3600)
-    if done.returncode:
-        raise HTTPException(422, 'Audio extraction failed: ' + done.stderr[-400:])
+    run_step(job_id,cmd,timeout=3600)
+    job_update(job_id,'running','transcription',20)
     # Worker reads one JSON request on stdin and returns {segments:[...]} on stdout.
     # No shell execution; worker executable is configured by the local operator.
     try:
-        result = subprocess.run(
-            [worker],
-            input=json.dumps({'audio': str(audio), 'settings': request.model_dump()}),
-            capture_output=True, text=True, encoding='utf-8', errors='replace',
-            env={**os.environ, **({'HF_TOKEN': get_token()} if get_token() else {}), 'PYTHONIOENCODING': 'utf-8'}, timeout=7200,
-        )
-        if result.returncode:
-            raise HTTPException(502, 'AI worker failed: ' + result.stderr[-400:])
-        response = json.loads(result.stdout)
+        output = run_step(job_id,[worker],input_text=json.dumps({'audio': str(audio), 'settings': request.model_dump()}),
+            env={**os.environ, **({'HF_TOKEN': get_token()} if get_token() else {}), 'PYTHONIOENCODING': 'utf-8'},timeout=7200)
+        job_update(job_id,'running','saving',90)
+        response = json.loads(output)
         validated = [SegmentInput.model_validate(s) for s in response['segments']]
         for segment in validated:
             if segment.end <= segment.start or (project['duration'] and segment.end > project['duration'] + .1):
@@ -332,12 +443,14 @@ def process(pid: str, request: PipelineRequest):
             incomplete_timing = not segment.timing or any('start' not in token or 'end' not in token for token in segment.timing)
             segment.flagged = segment.flagged or malformed or missing_translation or incomplete_timing
         with database() as db:
+            if job_id in CANCELLED:
+                raise InterruptedError('Cancelled')
             db.execute('DELETE FROM segments WHERE project_id=?',(pid,))
             for s in validated:
                 db.execute('INSERT INTO segments(id,project_id,start,end,japanese,vietnamese,speaker,timing,flagged) VALUES(?,?,?,?,?,?,?,?,?)',
                   (str(uuid.uuid4()),pid,s.start,s.end,s.japanese,s.vietnamese,s.speaker,json.dumps(s.timing),int(s.flagged)))
             db.execute("UPDATE projects SET status='complete' WHERE id=?",(pid,))
-        return get_project(pid)
+        job_update(job_id,'done','complete',100)
     except (KeyError, ValueError, json.JSONDecodeError) as exc:
         raise HTTPException(502, 'AI worker returned invalid segments') from exc
 
@@ -354,6 +467,27 @@ def ass_time(seconds: float):
 def ruby_line(s: str):
     # Ruby display uses a separate upper line, preserving legible Kanji baseline.
     return re.sub(r'([々〆〇ヶ一-龯]+)\[([^\[\]]+)\]', lambda m: ' ' * max(0,len(m.group(1))-1) + m.group(2), s).replace('[','').replace(']','')
+
+def ass_ruby_events(s, start, end):
+    """Position each reading above its own kanji span, without whitespace alignment."""
+    clean = plain(s['japanese'])
+    spans = list(re.finditer(r'([々〆〇ヶ一-龯]+)\[([^\[\]]+)\]', s['japanese']))
+    if not spans:
+        return []
+    # ASS glyph metrics vary by font; centre each overlay by its share of text width.
+    # Keep a fixed 1920px script canvas so libass and the preview use the same frame.
+    width = sum(1 if ord(ch) < 128 else 2 for ch in clean)
+    origin = 960 - width * 31 / 2
+    events = []
+    for match in spans:
+        prefix = plain(s['japanese'][:match.start()])
+        preceding = sum(1 if ord(ch) < 128 else 2 for ch in prefix)
+        span_width = len(match.group(1)) * 2
+        x = round(origin + (preceding + span_width / 2) * 31)
+        x = max(80, min(1840, x))
+        reading = ass_escape(match.group(2))
+        events.append(f'Dialogue: 1,{start},{end},Ruby,,0,0,0,,{{\\an2\\pos({x},868)}}{reading}\n')
+    return events
 
 def make_ass(segments):
     header = """[Script Info]
@@ -378,11 +512,18 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         japanese = ass_escape(plain(s['japanese']))
         # Karaoke syllable timing in ASS is applied when aligned tokens are available.
         timing=s['timing']
-        if timing and all('start' in t and 'end' in t and 'text' in t for t in timing):
-            japanese=''.join('{\\k'+str(max(1,round((t['end']-t['start'])*100)))+'}'+ass_escape(str(t['text'])) for t in timing)
-        for style, content in [('Japanese',japanese),('Ruby',ass_escape(ruby_line(s['japanese']))),('Vietnamese',ass_escape(s['vietnamese']))]:
+        if timing and all('start' in t and 'end' in t and 'text' in t for t in timing) and ''.join(str(t['text']) for t in timing) == plain(s['japanese']):
+            pieces=[];cursor=s['start']
+            for token in timing:
+                gap=max(0,round((token['start']-cursor)*100))
+                if gap:pieces.append('{\\k'+str(gap)+'}')
+                pieces.append('{\\k'+str(max(1,round((token['end']-token['start'])*100)))+'}'+ass_escape(str(token['text'])))
+                cursor=token['end']
+            japanese=''.join(pieces)
+        for style, content in [('Japanese',japanese),('Vietnamese',ass_escape(s['vietnamese']))]:
             if content.strip():
                 lines.append(f'Dialogue: 0,{start},{end},{style},,0,0,0,,{content}\n')
+        lines.extend(ass_ruby_events(s,start,end))
     return ''.join(lines)
 
 @app.get('/api/projects/{pid}/export/{format}')
@@ -397,9 +538,17 @@ def export(pid: str, format: str):
     if format == 'csv':
         buffer=io.StringIO()
         writer=csv.writer(buffer)
-        writer.writerow(['Japanese','Reading','Vietnamese','Start (s)','End (s)'])
+        writer.writerow(['Word','Reading','Sentence','Vietnamese','Start (s)','End (s)','Video URL'])
         for s in segments:
-            writer.writerow([plain(s['japanese']),s['japanese'],s['vietnamese'],s['start'],s['end']])
+            words=list(re.finditer(r'([々〆〇ヶ一-龯]+)\[([^\[\]]+)\]',s['japanese']))
+            for match in words:
+                # Only use word timestamps when the aligned token matches the ruby span.
+                token=next((t for t in s['timing'] if t.get('text')==match.group(1)),None)
+                start=token.get('start',s['start']) if token else s['start']
+                end=token.get('end',s['end']) if token else s['end']
+                writer.writerow([match.group(1),match.group(2),plain(s['japanese']),s['vietnamese'],start,end,f'/api/projects/{pid}/video#t={start}'])
+            if not words:
+                writer.writerow([plain(s['japanese']),'',plain(s['japanese']),s['vietnamese'],s['start'],s['end'],f'/api/projects/{pid}/video#t={s["start"]}'])
         return Response(buffer.getvalue().encode('utf-8-sig'),media_type='text/csv; charset=utf-8',headers={'Content-Disposition':'attachment; filename="anki.csv"'})
     raise HTTPException(404,'Unknown export format')
 
