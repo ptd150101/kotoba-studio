@@ -161,3 +161,34 @@ def test_cancelled_job_preserves_existing_transcript(tmp_path, monkeypatch):
         time.sleep(.1)
     assert status['state']=='cancelled',status
     assert client.get(f'/api/projects/{pid}').json()['segments'][0]['id']==saved['id']
+
+def test_delete_lesson_removes_project_files_and_related_records():
+    import sqlite3
+    project=create(); pid=project['id']
+    root=Path(os.environ['KOTOBA_DATA'])
+    video=next(root.glob(pid+'.*'))
+    preview=root / f'{pid}-0-mix-preview.mp4'
+    preview.write_bytes(b'cached')
+    extra=root / f'{pid}-subtitles.ass'
+    extra.write_text('subtitle')
+    client.post(f'/api/projects/{pid}/segments',json={'start':0,'end':1,'japanese':'日本語'})
+    with sqlite3.connect(root/'studio.db') as db:
+        db.execute("INSERT INTO processing_jobs(id,project_id,state,step,settings) VALUES(?,?,?,?,?)",
+                   ('old-job',pid,'done','complete','{}'))
+        db.execute("CREATE TABLE IF NOT EXISTS subtitle_backups(project_id TEXT PRIMARY KEY,segments TEXT)")
+        db.execute("INSERT INTO subtitle_backups(project_id,segments) VALUES(?,?)",(pid,'[]'))
+        db.execute("INSERT INTO processing_jobs(id,project_id,state,step,settings) VALUES(?,?,?,?,?)",
+                   ('active-job',pid,'running','asr','{}'))
+    assert client.delete(f'/api/projects/{pid}').status_code==409
+    assert video.exists() and extra.exists()
+    with sqlite3.connect(root/'studio.db') as db:
+        db.execute("UPDATE processing_jobs SET state='done' WHERE id='active-job'")
+    assert client.delete(f'/api/projects/{pid}').status_code==204
+    assert client.get(f'/api/projects/{pid}').status_code==404
+    assert all(p['id']!=pid for p in client.get('/api/projects').json())
+    assert not video.exists() and not preview.exists() and not extra.exists()
+    with sqlite3.connect(root/'studio.db') as db:
+        assert db.execute('SELECT count(*) FROM segments WHERE project_id=?',(pid,)).fetchone()[0]==0
+        assert db.execute('SELECT count(*) FROM processing_jobs WHERE project_id=?',(pid,)).fetchone()[0]==0
+        assert db.execute('SELECT count(*) FROM subtitle_backups WHERE project_id=?',(pid,)).fetchone()[0]==0
+    assert client.delete(f'/api/projects/{pid}').status_code==404
