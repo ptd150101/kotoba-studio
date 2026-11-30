@@ -56,6 +56,7 @@ with database() as db:
     db.execute("UPDATE processing_jobs SET state='interrupted',error='Application restarted; retry processing' WHERE state IN ('queued','running','cancelling')")
 
 JOB_LOCK = threading.RLock()
+PROCESS_SLOT = threading.Lock()  # One GPU pipeline at a time on the local machine.
 RUNNING: dict[str, subprocess.Popen] = {}
 CANCELLED: set[str] = set()
 
@@ -352,6 +353,42 @@ def update_segment(pid: str, sid: str, segment: SegmentInput):
             (segment.start,segment.end,segment.japanese,segment.vietnamese,segment.speaker,json.dumps(segment.timing),int(segment.flagged),pid,sid))
     return get_segment(pid,sid)
 
+@app.post('/api/projects/{pid}/segments/{sid}/realign')
+def realign_segment(pid: str, sid: str):
+    project=project_or_404(pid)
+    segment=get_segment(pid,sid)
+    worker=os.environ.get('KOTOBA_WORKER')
+    if not worker:
+        raise HTTPException(503,'AI worker is not configured')
+    audio=ROOT / f'{pid}-{sid}-align.wav'
+    cmd=['ffmpeg','-y','-v','error','-i',project['video_path'],'-map',f"0:{project['audio_stream']}"]
+    if project['channel'] != 'mix':
+        cmd += ['-af',f"pan=mono|c0=c{'0' if project['channel']=='left' else '1'}"]
+    cmd += ['-ac','1','-ar','16000','-c:a','pcm_s16le',str(audio)]
+    try:
+        extracted=subprocess.run(cmd,capture_output=True,text=True,timeout=3600)
+        if extracted.returncode:
+            raise HTTPException(422,'Audio extraction failed: '+extracted.stderr[-300:])
+        payload={'action':'align','audio':str(audio),'start':segment['start'],'end':segment['end'],
+                 'japanese':segment['japanese'],'settings':{}}
+        result=subprocess.run([worker],input=json.dumps(payload),capture_output=True,text=True,
+                              encoding='utf-8',errors='replace',timeout=600,env={**os.environ,'PYTHONIOENCODING':'utf-8'})
+        if result.returncode:
+            raise HTTPException(502,'Alignment failed: '+result.stderr[-300:])
+        timing=json.loads(result.stdout)['timing']
+        if not timing or any(not isinstance(t.get('start'),(int,float)) or not isinstance(t.get('end'),(int,float))
+                             or t['start'] < segment['start']-.1 or t['end'] > segment['end']+.1 or t['end'] <= t['start'] for t in timing):
+            raise HTTPException(502,'Aligner returned invalid word timestamps')
+        with database() as db:
+            db.execute('UPDATE segments SET timing=? WHERE project_id=? AND id=?',(json.dumps(timing),pid,sid))
+        return get_segment(pid,sid)
+    except (ValueError,KeyError,json.JSONDecodeError) as exc:
+        raise HTTPException(502,'Aligner returned invalid data') from exc
+    except subprocess.TimeoutExpired as exc:
+        raise HTTPException(504,'Alignment timed out') from exc
+    finally:
+        audio.unlink(missing_ok=True)
+
 @app.delete('/api/projects/{pid}/segments/{sid}', status_code=204)
 def delete_segment(pid: str, sid: str):
     get_segment(pid,sid)
@@ -406,7 +443,10 @@ def cancel_job(pid: str, job_id: str):
 
 def _process_job(job_id: str, pid: str, request: PipelineRequest, worker: str):
     try:
-        _process_job_inner(job_id,pid,request,worker)
+        with PROCESS_SLOT:
+            if job_id in CANCELLED:
+                raise InterruptedError('Cancelled')
+            _process_job_inner(job_id,pid,request,worker)
     except InterruptedError:
         job_update(job_id,'cancelled','cancelled',0)
     except Exception as exc:
@@ -526,6 +566,28 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         lines.extend(ass_ruby_events(s,start,end))
     return ''.join(lines)
 
+def anki_rows(pid, segments, with_audio=False):
+    rows=[]
+    for s in segments:
+        words=list(re.finditer(r'([々〆〇ヶ一-龯]+)\[([^\[\]]+)\]',s['japanese']))
+        for match in words or [None]:
+            word=match.group(1) if match else plain(s['japanese'])
+            reading=match.group(2) if match else ''
+            token=next((t for t in s['timing'] if t.get('text')==word),None)
+            start=token.get('start',s['start']) if token else s['start']
+            end=token.get('end',s['end']) if token else s['end']
+            filename=f'kotoba-{pid}-{len(rows)+1:05}.mp3'
+            rows.append([word,reading,plain(s['japanese']),s['vietnamese'],start,end,
+                         f'/api/projects/{pid}/video#t={start}',f'[sound:{filename}]' if with_audio else ''])
+    return rows
+
+def anki_csv(rows):
+    buffer=io.StringIO()
+    writer=csv.writer(buffer)
+    writer.writerow(['Word','Reading','Sentence','Vietnamese','Start (s)','End (s)','Video URL','Audio'])
+    writer.writerows(rows)
+    return buffer.getvalue().encode('utf-8-sig')
+
 @app.get('/api/projects/{pid}/export/{format}')
 def export(pid: str, format: str):
     data=get_project(pid)
@@ -536,20 +598,28 @@ def export(pid: str, format: str):
     if format == 'ass':
         return Response(make_ass(segments).encode('utf-8-sig'),media_type='text/plain; charset=utf-8',headers={'Content-Disposition':'attachment; filename="subtitles.ass"'})
     if format == 'csv':
-        buffer=io.StringIO()
-        writer=csv.writer(buffer)
-        writer.writerow(['Word','Reading','Sentence','Vietnamese','Start (s)','End (s)','Video URL'])
-        for s in segments:
-            words=list(re.finditer(r'([々〆〇ヶ一-龯]+)\[([^\[\]]+)\]',s['japanese']))
-            for match in words:
-                # Only use word timestamps when the aligned token matches the ruby span.
-                token=next((t for t in s['timing'] if t.get('text')==match.group(1)),None)
-                start=token.get('start',s['start']) if token else s['start']
-                end=token.get('end',s['end']) if token else s['end']
-                writer.writerow([match.group(1),match.group(2),plain(s['japanese']),s['vietnamese'],start,end,f'/api/projects/{pid}/video#t={start}'])
-            if not words:
-                writer.writerow([plain(s['japanese']),'',plain(s['japanese']),s['vietnamese'],s['start'],s['end'],f'/api/projects/{pid}/video#t={s["start"]}'])
-        return Response(buffer.getvalue().encode('utf-8-sig'),media_type='text/csv; charset=utf-8',headers={'Content-Disposition':'attachment; filename="anki.csv"'})
+        return Response(anki_csv(anki_rows(pid,segments)),media_type='text/csv; charset=utf-8',headers={'Content-Disposition':'attachment; filename="anki.csv"'})
+    if format == 'anki':
+        if not shutil.which('ffmpeg'):
+            raise HTTPException(503,'FFmpeg is required for Anki audio')
+        rows=anki_rows(pid,segments,with_audio=True)
+        project=project_or_404(pid)
+        archive=io.BytesIO()
+        with zipfile.ZipFile(archive,'w',compression=zipfile.ZIP_DEFLATED) as bundle:
+            bundle.writestr('anki.csv',anki_csv(rows))
+            for index,row in enumerate(rows):
+                clip_start=max(0,float(row[4])-.15)
+                clip_duration=max(.25,float(row[5])-clip_start+.15)
+                cmd=['ffmpeg','-v','error','-ss',str(clip_start),'-i',project['video_path'],
+                     '-map',f"0:{project['audio_stream']}",'-t',str(clip_duration)]
+                if project['channel'] != 'mix':
+                    cmd += ['-af',f"pan=mono|c0=c{'0' if project['channel']=='left' else '1'}"]
+                cmd += ['-ac','1','-c:a','libmp3lame','-f','mp3','pipe:1']
+                clip=subprocess.run(cmd,capture_output=True,timeout=120)
+                if clip.returncode:
+                    raise HTTPException(500,'Could not export audio clip')
+                bundle.writestr(f'kotoba-{pid}-{index+1:05}.mp3',clip.stdout)
+        return Response(archive.getvalue(),media_type='application/zip',headers={'Content-Disposition':'attachment; filename="anki-with-audio.zip"'})
     raise HTTPException(404,'Unknown export format')
 
 @app.get('/api/projects/{pid}/render')
