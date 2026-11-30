@@ -170,6 +170,17 @@ def run(request):
     from huggingface_hub import snapshot_download
     from qwen_asr import Qwen3ASRModel,Qwen3ForcedAligner
     path=Path(request['audio']); settings=request['settings'];audio=read_wav(path)
+    if request.get('action') == 'align':
+        text=clean_ruby(request['japanese'])
+        start=float(request['start']);end=float(request['end'])
+        with tempfile.TemporaryDirectory() as temporary:
+            chunk=Path(temporary)/'line.wav'
+            write_wav(chunk,audio[round(start*RATE):round(end*RATE)])
+            model_id=str(MODEL_ROOT / 'qwen-aligner') if (MODEL_ROOT / 'qwen-aligner').exists() else 'Qwen/Qwen3-ForcedAligner-0.6B'
+            aligner=Qwen3ForcedAligner.from_pretrained(model_id,dtype=torch.float16,device_map='cuda:0')
+            aligned=aligner.align(audio=str(chunk),text=text,language='Japanese')[0]
+            return {'timing':[{'text':word.text,'start':round(start+float(word.start_time),3),
+                               'end':round(start+float(word.end_time),3)} for word in aligned]}
     duration=len(audio)/RATE
     windows=vad_intervals(path,settings.get('vad','firered'),duration)
     if not windows:return {'segments':[]}

@@ -14,7 +14,7 @@ Mở PowerShell trong thư mục `kotoba-studio`, chạy lần đầu:
 
 Script này chạy `uv sync --project backend --extra test --inexact` để cài backend, PyTorch CUDA, FireRedVAD, Ruby-ASR, Qwen aligner, pyannote và các thư viện mặc định. Sau đó tải trọng số của các model mặc định, gồm Hy-MT3 GGUF và bản Transformers dự phòng, cài bản llama.cpp CUDA từ GitHub chính thức, rồi chạy `npm ci` cho giao diện. Việc tải model tốn nhiều GB và cần Internet. Có thể chạy lại để tiếp tục khi tải gián đoạn. Nếu tự chạy riêng `uv sync --project backend`, lệnh đó **chỉ cài thư viện Python**; chạy tiếp `backend\.venv\Scripts\python.exe -m app.bootstrap_models` để tải trọng số.
 
-PyTorch được lấy từ index CUDA 12.8. Máy cần driver NVIDIA tương thích; script kiểm tra `torch.cuda.is_available()` và dừng với thông báo nếu GPU chưa dùng được. Model pyannote có điều kiện truy cập: đặt `HF_TOKEN` và chấp nhận điều khoản trên Hugging Face trước khi chạy setup nếu muốn tải fallback này.
+PyTorch được lấy từ index CUDA 12.8. Máy cần driver NVIDIA tương thích; script kiểm tra `torch.cuda.is_available()` và dừng với thông báo nếu GPU chưa dùng được. Model pyannote có điều kiện truy cập: chấp nhận điều khoản trên Hugging Face, sau đó nhập HF token trong popup Cài đặt. Token được lưu qua Windows Credential Manager.
 
 Sau đó chạy:
 
@@ -36,9 +36,9 @@ Video và SQLite lưu trong `backend\data`. Có thể đổi vị trí bằng bi
 
 ## Bộ xử lý AI mặc định
 
-Sau setup, launcher Windows tự trỏ `KOTOBA_WORKER` đến worker cục bộ. Mặc định dùng FireRedVAD, Ruby-ASR, Qwen Forced Aligner và Hy-MT3 Q8 GGUF. Chế độ phân biệt người nói Auto thử Nemotron nếu môi trường tương thích, sau đó dùng pyannote nếu đã chấp nhận điều khoản và cấu hình HF_TOKEN; nếu không có provider khả dụng, câu được đánh dấu cần xem lại và quá trình tạo phụ đề vẫn tiếp tục. Worker dùng Hy-MT3 Transformers để dịch ngay khi chưa có máy chủ llama.cpp. Launcher Windows tự khởi chạy llama.cpp với Hy-MT3 Q8 ở `127.0.0.1:8081` và dừng nó khi thoát. Worker ưu tiên dùng GGUF Q8; nếu dịch vụ chưa sẵn sàng hoặc gặp lỗi, nó dùng bản Transformers dự phòng. Log llama.cpp ở `backend\data\llama-server.log`. Có thể đổi qua `KOTOBA_TRANSLATION_URL` và `KOTOBA_TRANSLATION_MODEL`.
+Sau setup, launcher Windows tự trỏ `KOTOBA_WORKER` đến worker cục bộ. Mặc định dùng FireRedVAD, Ruby-ASR, Qwen Forced Aligner và Hy-MT3 Q8 GGUF. Chế độ phân biệt người nói Auto thử Nemotron trong bộ chạy Transformers riêng, sau đó dùng pyannote nếu đã chấp nhận điều khoản và nhập HF token; nếu không có provider khả dụng, câu được đánh dấu cần xem lại và quá trình tạo phụ đề vẫn tiếp tục. Worker dùng Hy-MT3 Transformers để dịch ngay khi chưa có máy chủ llama.cpp. Launcher Windows tự khởi chạy llama.cpp với Hy-MT3 Q8 ở `127.0.0.1:8081` và dừng nó khi thoát. Worker ưu tiên dùng GGUF Q8; nếu dịch vụ chưa sẵn sàng hoặc gặp lỗi, nó dùng bản Transformers dự phòng. Log llama.cpp ở `backend\data\llama-server.log`. Có thể đổi qua `KOTOBA_TRANSLATION_URL` và `KOTOBA_TRANSLATION_MODEL`.
 
-Các provider khác như Silero/WebRTC VAD chỉ cài khi người dùng bấm **Cài đặt** trên website. Không chạy lại `uv sync` mặc định ở chế độ exact sau khi cài thêm provider, vì uv có thể gỡ các gói ngoài project; script setup dùng `--inexact` để giữ chúng. Nemotron qua Transformers hiện cần môi trường riêng vì qwen-asr pin Transformers 4.57.6; giao diện báo chưa tương thích và setup không tải trọng số Nemotron. Worker/model thật trên RTX 3060 Windows chưa được xác nhận trong môi trường tạo dự án.
+Các provider khác như Silero/WebRTC VAD chỉ cài khi người dùng bấm **Cài đặt** trên website. Không chạy lại `uv sync` mặc định ở chế độ exact sau khi cài thêm provider, vì uv có thể gỡ các gói ngoài project; script setup dùng `--inexact` để giữ chúng. Nemotron dùng bộ chạy Transformers riêng vì qwen-asr pin Transformers 4.57.6; có thể cài bộ chạy và trọng số từ Cài đặt. Worker/model thật trên RTX 3060 Windows chưa được xác nhận trong môi trường tạo dự án.
 
 Hiện chưa có job queue cho video dài, chưa xác nhận suy luận trên RTX 3060 Windows, và ASS chưa căn từng Furigana chính xác như trình xem web. Để triển khai cho nhiều người, cần thêm xác thực và hàng đợi xử lý.
 
@@ -61,10 +61,16 @@ Dùng `backend/.venv/bin/python` thay cho `backend\.venv\Scripts\python.exe`, c�
 
 ### Cài đặt công cụ AI trên Windows
 
-Mở **Cài đặt** trong sidebar để chọn VAD, diarization, ASR, forced alignment và dịch. Ứng dụng kiểm tra thư viện, trọng số model và dịch vụ dịch trên máy đang chạy backend. Bấm **Cài đặt** bên cạnh công cụ thay thế còn thiếu để cài thư viện từ PyPI và tải model từ Hugging Face. Việc tải các model lớn cần kết nối Internet, dung lượng đĩa và có thể mất nhiều thời gian. pyannote yêu cầu chấp nhận điều kiện truy cập model và đặt `HF_TOKEN` trong môi trường. Với Hy-MT3 GGUF, nút cài tải model; setup lần đầu cũng tải bản Transformers để dịch khi không chạy máy chủ llama.cpp. Launcher Windows tự cấu hình `KOTOBA_WORKER`; có thể ghi đè biến môi trường nếu muốn dùng worker khác. GPU và PyTorch CUDA phải được cấu hình phù hợp trên máy. Chỉ các provider đã được worker tích hợp mới xuất hiện trong lựa chọn.
+Mở **Cài đặt** trong sidebar để chọn VAD, diarization, ASR, forced alignment và dịch. Ứng dụng kiểm tra thư viện, trọng số model và dịch vụ dịch trên máy đang chạy backend. Bấm **Cài đặt** bên cạnh công cụ thay thế còn thiếu để cài thư viện từ PyPI và tải model từ Hugging Face. Việc tải các model lớn cần kết nối Internet, dung lượng đĩa và có thể mất nhiều thời gian. pyannote yêu cầu chấp nhận điều kiện truy cập model và nhập HF token trong popup trên website. Với Hy-MT3 GGUF, nút cài tải model; setup lần đầu cũng tải bản Transformers để dịch khi không chạy máy chủ llama.cpp. Launcher Windows tự cấu hình `KOTOBA_WORKER`; có thể ghi đè biến môi trường nếu muốn dùng worker khác. GPU và PyTorch CUDA phải được cấu hình phù hợp trên máy. Chỉ các provider đã được worker tích hợp mới xuất hiện trong lựa chọn.
 
 Trình phát có nút toàn màn hình, tốc độ phát, phụ đề song ngữ/tiếng Nhật/tắt, âm lượng, lặp câu, chế độ rạp và hình trong hình nếu trình duyệt hỗ trợ. Phím tắt khi focus trình phát: `K`, `F`, `M`, `←`, `→`.
 
 WebRTC VAD dùng gói `webrtcvad-wheels` có bản Windows. TEN VAD chưa có luồng cài đặt và suy luận Windows được kiểm thử trong worker này, nên chưa xuất hiện như lựa chọn khả dụng.
 
 Ruby-ASR tạo Furigana vẫn chạy qua PyTorch/qwen-asr. llama.cpp có hỗ trợ Qwen3-ASR GGUF thông thường, nhưng không thay thế được biến thể Ruby-ASR này trong pipeline hiện tại.
+
+### Xử lý và ôn tập
+
+Tải video lên có thanh tiến độ. Sau khi chọn đúng audio, bấm **Tạo phụ đề bằng AI**: tác vụ chạy nền và trạng thái lưu trong SQLite; có thể rời trang rồi mở lại để xem bước xử lý, hủy hoặc thử lại. Sau khi khởi động lại ứng dụng, tác vụ bị gián đoạn được đánh dấu để thử lại; transcript cũ chỉ được thay khi tác vụ hoàn tất. Máy chạy một pipeline GPU tại một thời điểm.
+
+Trong danh sách câu, bấm vào câu để tua video, dùng nút lặp câu trong trình phát; bấm chỉnh sửa để sửa Kanji, cách đọc và bản dịch. **Đồng bộ lại thời gian** chỉ chạy aligner cho câu hiện tại. Xuất **Anki kèm âm thanh** để nhận ZIP gồm CSV và clip MP3; nhập CSV vào Anki và đặt clip vào thư mục collection.media. Màn Cài đặt báo FFmpeg, CUDA, GPU, VRAM và dung lượng đĩa. Bản hiển thị ASS dùng vị trí riêng cho từng furigana; hãy xem thử MP4 trên Windows trước khi chia sẻ vì kích thước font có thể khác giữa máy.

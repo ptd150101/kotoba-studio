@@ -2,6 +2,9 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
+import io
+import zipfile
 from pathlib import Path
 
 os.environ['KOTOBA_DATA'] = tempfile.mkdtemp(prefix='kotoba-test-')
@@ -61,6 +64,9 @@ def test_worker_contract_and_quality_gate(tmp_path, monkeypatch):
     script.write_text('''#!/usr/bin/env python3
 import json, sys
 payload=json.load(sys.stdin)
+if payload.get('action') == 'align':
+    print(json.dumps({'timing':[{'text':'今日','start':0.1,'end':0.4}]}))
+    sys.exit(0)
 assert payload['audio'].endswith('-audio.wav')
 print(json.dumps({'segments':[{'start':0.1,'end':1.2,'japanese':'今日[きょう]はいい天気です。','vietnamese':'','timing':[]}]}))
 ''',encoding='utf-8')
@@ -73,12 +79,29 @@ print(json.dumps({'segments':[{'start':0.1,'end':1.2,'japanese':'今日[きょ�
     monkeypatch.setenv('KOTOBA_WORKER',str(worker))
     pid=create()['id']
     result=client.post(f'/api/projects/{pid}/process',json={'mode':'verbatim','translation':'local'})
-    assert result.status_code==200,result.text
-    assert len(result.json()['segments'])==1
-    assert result.json()['segments'][0]['flagged'] is True
-    assert result.json()['status']=='complete'
+    assert result.status_code==202,result.text
+    job_id=result.json()['id']
+    for _ in range(100):
+        status=client.get(f'/api/projects/{pid}/jobs/{job_id}').json()
+        if status['state'] in ('done','failed'):break
+        time.sleep(.1)
+    assert status['state']=='done',status
+    project=client.get(f'/api/projects/{pid}').json()
+    assert len(project['segments'])==1
+    assert project['segments'][0]['flagged'] is True
+    sid=project['segments'][0]['id']
+    aligned=client.post(f'/api/projects/{pid}/segments/{sid}/realign')
+    assert aligned.status_code==200,aligned.text
+    assert aligned.json()['timing'][0]['text']=='今日'
+    assert project['status']=='complete'
+    assert client.get(f'/api/projects/{pid}/jobs').json()[0]['id']==job_id
+    assert client.post(f'/api/projects/{pid}/jobs/{job_id}/cancel').status_code==409
 
 def test_pipeline_settings_and_provider_diagnostics():
+    diagnostic=client.get('/api/diagnostics')
+    assert diagnostic.status_code==200
+    assert diagnostic.json()['ffmpeg'] is True
+    assert diagnostic.json()['free_gb'] >= 0
     defaults=client.get('/api/settings')
     assert defaults.status_code==200
     assert defaults.json()['vad']=='firered'
@@ -91,3 +114,41 @@ def test_pipeline_settings_and_provider_diagnostics():
     assert {'firered','silero','webrtc','nemotron','pyannote','ruby','qwen-aligner','hy-mt3'} <= {p['id'] for p in listed.json()['providers']}
     assert client.post('/api/providers/unlisted/install').status_code==404
     assert client.get('/api/installations/unlisted').status_code==404
+
+def test_ass_ruby_placement_and_anki_word_cards():
+    pid=create()['id']
+    client.post(f'/api/projects/{pid}/segments',json={
+        'start':0,'end':1,'japanese':'今日[きょう]の天気[てんき]。','vietnamese':'Thời tiết hôm nay',
+        'timing':[{'text':'今日','start':0.1,'end':0.3},{'text':'の','start':0.3,'end':0.4},
+                  {'text':'天気','start':0.5,'end':0.8},{'text':'。','start':0.8,'end':.9}]})
+    ass=client.get(f'/api/projects/{pid}/export/ass').text
+    assert ass.count('\\pos(')==2
+    assert 'きょう' in ass and 'てんき' in ass
+    csv_text=client.get(f'/api/projects/{pid}/export/csv').text
+    assert '今日,きょう' in csv_text and '天気,てんき' in csv_text
+    assert '#t=0.1' in csv_text
+    bundle=client.get(f'/api/projects/{pid}/export/anki')
+    assert bundle.status_code==200,bundle.text[:200] if bundle.status_code!=200 else ''
+    with zipfile.ZipFile(io.BytesIO(bundle.content)) as archive:
+        assert len([name for name in archive.namelist() if name.endswith('.mp3')])==2
+        assert b'[sound:kotoba-' in archive.read('anki.csv')
+
+def test_cancelled_job_preserves_existing_transcript(tmp_path, monkeypatch):
+    worker=tmp_path/'slow_worker.py'
+    worker.write_text('#!/usr/bin/env python3\nimport time\ntime.sleep(30)\n',encoding='utf-8')
+    worker.chmod(0o755)
+    monkeypatch.setenv('KOTOBA_WORKER',str(worker))
+    pid=create()['id']
+    saved=client.post(f'/api/projects/{pid}/segments',json={'start':0,'end':1,'japanese':'元[もと]'}).json()
+    started=client.post(f'/api/projects/{pid}/process',json={})
+    assert started.status_code==202
+    jid=started.json()['id']
+    assert client.post(f'/api/projects/{pid}/process',json={}).status_code==409
+    cancelled=client.post(f'/api/projects/{pid}/jobs/{jid}/cancel')
+    assert cancelled.status_code==200
+    for _ in range(100):
+        status=client.get(f'/api/projects/{pid}/jobs/{jid}').json()
+        if status['state']=='cancelled':break
+        time.sleep(.1)
+    assert status['state']=='cancelled',status
+    assert client.get(f'/api/projects/{pid}').json()['segments'][0]['id']==saved['id']

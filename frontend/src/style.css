@@ -73,3 +73,5 @@
 .provider-option:has(.provider-install-progress){flex-wrap:wrap}
 .provider-install-progress{flex-basis:100%;width:100%;min-width:0;display:flex;flex-direction:column;gap:5px;padding-top:6px}
 .provider-install-progress>span{color:var(--sub);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.processing-status { display: grid; gap: var(--spacing-3); padding: var(--spacing-4); min-height: var(--spacing-20); }
+.processing-status p { margin: 0; overflow-wrap: anywhere; }
