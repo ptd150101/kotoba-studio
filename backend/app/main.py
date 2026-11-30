@@ -98,7 +98,7 @@ def run_worker_step(job_id, worker, payload, env, timeout=7200):
                     try:
                         event = json.loads(line[len('KOTOBA_PROGRESS '):])
                         stage = event['stage']
-                        if stage not in {'vad','diarization','ruby-model','asr','aligner-model','alignment','translation'}:
+                        if stage not in {'startup','vad','diarization','ruby-model','asr','aligner-model','alignment','translation'}:
                             continue
                         if job_id not in CANCELLED:
                             job_update(job_id,'running',stage,max(20,min(89,int(event['progress']))),
