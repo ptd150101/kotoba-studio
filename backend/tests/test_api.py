@@ -186,8 +186,13 @@ def test_delete_lesson_removes_project_files_and_related_records():
     assert video.exists() and extra.exists()
     with sqlite3.connect(root/'studio.db') as db:
         db.execute("UPDATE processing_jobs SET state='done' WHERE id='active-job'")
-    assert client.delete(f'/api/projects/{pid}').status_code==204
+    deletion=client.delete(f'/api/projects/{pid}')
+    assert deletion.status_code==202 and deletion.json()['state']=='pending'
     assert client.get(f'/api/projects/{pid}').status_code==404
+    for _ in range(100):
+        if client.get(f'/api/deletions/{pid}').json()['state']=='done':break
+        time.sleep(.05)
+    assert client.get(f'/api/deletions/{pid}').json()['state']=='done'
     assert all(p['id']!=pid for p in client.get('/api/projects').json())
     assert not video.exists() and not preview.exists() and not extra.exists()
     with sqlite3.connect(root/'studio.db') as db:
@@ -195,3 +200,21 @@ def test_delete_lesson_removes_project_files_and_related_records():
         assert db.execute('SELECT count(*) FROM processing_jobs WHERE project_id=?',(pid,)).fetchone()[0]==0
         assert db.execute('SELECT count(*) FROM subtitle_backups WHERE project_id=?',(pid,)).fetchone()[0]==0
     assert client.delete(f'/api/projects/{pid}').status_code==404
+
+def test_delete_returns_before_slow_file_cleanup(monkeypatch):
+    from app import main
+    original=main._cleanup_project_files
+    def slow_cleanup(pid):
+        time.sleep(.7)
+        original(pid)
+    monkeypatch.setattr(main,'_cleanup_project_files',slow_cleanup)
+    pid=create()['id']
+    started=time.monotonic()
+    response=client.delete(f'/api/projects/{pid}')
+    assert response.status_code==202
+    assert time.monotonic()-started<.5
+    assert client.get(f'/api/projects/{pid}').status_code==404
+    for _ in range(60):
+        if client.get(f'/api/deletions/{pid}').json()['state']=='done':break
+        time.sleep(.05)
+    assert client.get(f'/api/deletions/{pid}').json()['state']=='done'
