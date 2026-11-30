@@ -36,6 +36,16 @@ for(const [label,option,trigger] of [['English','English','Ngôn ngữ'],['Japan
  clickNamed('option',option);
  inspect(`desktop ${label}`);
 }
+clickNamed('button','Cài đặt');
+const settings=probe(`() => ({heading:document.querySelector('h1')?.textContent,ffmpeg:document.body.innerText.includes('FFmpeg')})`);
+console.log('settings',JSON.stringify(settings));
+if(!settings.ffmpeg)throw Error('Machine readiness was not visible in Settings');
+clickNamed('button','Tổng quan');
+clickNamed('button','Xem bài học mẫu');
+const lesson=probe(`() => ({ruby:document.querySelectorAll('ruby').length,player:!!document.querySelector('.video-stage')})`);
+console.log('sample lesson',JSON.stringify(lesson));
+if(!lesson.ruby||!lesson.player)throw Error('Sample lesson missing ruby or player');
+clickNamed('button','Tổng quan');
 tool('resize_page','1','390','844');
 inspect('mobile Vietnamese');
 clickNamed('combobox','Ngôn ngữ');
@@ -43,6 +53,8 @@ clickNamed('option','日本語');
 inspect('mobile Japanese');
 mkdirSync('frontend/visual-results',{recursive:true});
 console.log(tool('take_screenshot','1','--filePath','frontend/visual-results/chrome-devtools-mobile.png').slice(0,200));
+const unnamed=probe(`() => ({count:[...document.querySelectorAll('input,textarea,select')].filter(el=>!el.id&&!el.name).length})`);
+if(unnamed.count)throw Error(`${unnamed.count} form fields lack id/name`);
 const consoleLog=tool('list_console_messages','1');
 const exceptions=consoleLog.split('\n').filter(line=>/\[error\]/.test(line)&&!/Failed to load resource/.test(line));
 if(exceptions.length)throw Error(`Browser JavaScript errors: ${exceptions.join('\n')}`);
