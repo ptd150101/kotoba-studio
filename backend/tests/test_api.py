@@ -3,6 +3,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import io
+import zipfile
 from pathlib import Path
 
 os.environ['KOTOBA_DATA'] = tempfile.mkdtemp(prefix='kotoba-test-')
@@ -62,6 +64,9 @@ def test_worker_contract_and_quality_gate(tmp_path, monkeypatch):
     script.write_text('''#!/usr/bin/env python3
 import json, sys
 payload=json.load(sys.stdin)
+if payload.get('action') == 'align':
+    print(json.dumps({'timing':[{'text':'今日','start':0.1,'end':0.4}]}))
+    sys.exit(0)
 assert payload['audio'].endswith('-audio.wav')
 print(json.dumps({'segments':[{'start':0.1,'end':1.2,'japanese':'今日[きょう]はいい天気です。','vietnamese':'','timing':[]}]}))
 ''',encoding='utf-8')
@@ -84,6 +89,10 @@ print(json.dumps({'segments':[{'start':0.1,'end':1.2,'japanese':'今日[きょ�
     project=client.get(f'/api/projects/{pid}').json()
     assert len(project['segments'])==1
     assert project['segments'][0]['flagged'] is True
+    sid=project['segments'][0]['id']
+    aligned=client.post(f'/api/projects/{pid}/segments/{sid}/realign')
+    assert aligned.status_code==200,aligned.text
+    assert aligned.json()['timing'][0]['text']=='今日'
     assert project['status']=='complete'
     assert client.get(f'/api/projects/{pid}/jobs').json()[0]['id']==job_id
     assert client.post(f'/api/projects/{pid}/jobs/{job_id}/cancel').status_code==409
@@ -118,3 +127,28 @@ def test_ass_ruby_placement_and_anki_word_cards():
     csv_text=client.get(f'/api/projects/{pid}/export/csv').text
     assert '今日,きょう' in csv_text and '天気,てんき' in csv_text
     assert '#t=0.1' in csv_text
+    bundle=client.get(f'/api/projects/{pid}/export/anki')
+    assert bundle.status_code==200,bundle.text[:200] if bundle.status_code!=200 else ''
+    with zipfile.ZipFile(io.BytesIO(bundle.content)) as archive:
+        assert len([name for name in archive.namelist() if name.endswith('.mp3')])==2
+        assert b'[sound:kotoba-' in archive.read('anki.csv')
+
+def test_cancelled_job_preserves_existing_transcript(tmp_path, monkeypatch):
+    worker=tmp_path/'slow_worker.py'
+    worker.write_text('#!/usr/bin/env python3\nimport time\ntime.sleep(30)\n',encoding='utf-8')
+    worker.chmod(0o755)
+    monkeypatch.setenv('KOTOBA_WORKER',str(worker))
+    pid=create()['id']
+    saved=client.post(f'/api/projects/{pid}/segments',json={'start':0,'end':1,'japanese':'元[もと]'}).json()
+    started=client.post(f'/api/projects/{pid}/process',json={})
+    assert started.status_code==202
+    jid=started.json()['id']
+    assert client.post(f'/api/projects/{pid}/process',json={}).status_code==409
+    cancelled=client.post(f'/api/projects/{pid}/jobs/{jid}/cancel')
+    assert cancelled.status_code==200
+    for _ in range(100):
+        status=client.get(f'/api/projects/{pid}/jobs/{jid}').json()
+        if status['state']=='cancelled':break
+        time.sleep(.1)
+    assert status['state']=='cancelled',status
+    assert client.get(f'/api/projects/{pid}').json()['segments'][0]['id']==saved['id']
