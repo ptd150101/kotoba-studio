@@ -65,12 +65,15 @@ def test_invalid_upload_and_worker_unavailable():
 def test_worker_contract_and_quality_gate(tmp_path, monkeypatch):
     script=tmp_path/'worker.py'
     script.write_text('''#!/usr/bin/env python3
-import json, sys
+import json, sys, time
 payload=json.load(sys.stdin)
 if payload.get('action') == 'align':
     print(json.dumps({'timing':[{'text':'今日','start':0.1,'end':0.4}]}))
     sys.exit(0)
 assert payload['audio'].endswith('-audio.wav')
+print('KOTOBA_PROGRESS '+json.dumps({'stage':'vad','progress':28,'total':2}),file=sys.stderr,flush=True)
+print('KOTOBA_PROGRESS '+json.dumps({'stage':'asr','progress':55,'completed':1,'total':2}),file=sys.stderr,flush=True)
+time.sleep(.4)
 print(json.dumps({'segments':[{'start':0.1,'end':1.2,'japanese':'今日[きょう]はいい天気です。','vietnamese':'','timing':[]}]}))
 ''',encoding='utf-8')
     if os.name == 'nt':
@@ -84,11 +87,14 @@ print(json.dumps({'segments':[{'start':0.1,'end':1.2,'japanese':'今日[きょ�
     result=client.post(f'/api/projects/{pid}/process',json={'mode':'verbatim','translation':'local'})
     assert result.status_code==202,result.text
     job_id=result.json()['id']
+    observed=[]
     for _ in range(100):
         status=client.get(f'/api/projects/{pid}/jobs/{job_id}').json()
+        observed.append(status)
         if status['state'] in ('done','failed'):break
         time.sleep(.1)
     assert status['state']=='done',status
+    assert any(row['step']=='asr' and row['completed']==1 and row['total']==2 and row['progress']==55 for row in observed),observed
     project=client.get(f'/api/projects/{pid}').json()
     assert len(project['segments'])==1
     assert project['segments'][0]['flagged'] is True

@@ -18,7 +18,7 @@ test('audio selection error blocks AI processing',async({page})=>{
 
 test('processing state survives navigation and can be cancelled',async({page})=>{
  let cancelled=false;
- const running={id:'j1',state:'running',step:'transcription',progress:20,error:''};
+ const running={id:'j1',state:'running',step:'asr',progress:55,completed:3,total:7,error:''};
  await page.route('**/api/projects',r=>r.fulfill({json:[project]}));
  await page.route('**/api/projects/p1',r=>r.fulfill({json:project}));
  await page.route('**/api/projects/p1/jobs',r=>r.fulfill({json:[running]}));
@@ -27,6 +27,7 @@ test('processing state survives navigation and can be cancelled',async({page})=>
  await page.goto('/');
  await page.getByText('Bài thử').first().click();
  await expect(page.getByRole('progressbar',{name:'Tiến độ xử lý'})).toBeVisible();
+ await expect(page.getByText('Đang nhận dạng tiếng Nhật · 3/7')).toBeVisible();
  await page.getByRole('button',{name:'Hủy'}).click();
  expect(cancelled).toBe(true);
 });
