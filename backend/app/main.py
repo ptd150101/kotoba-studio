@@ -8,10 +8,12 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import tempfile
 import uuid
 import zipfile
 import threading
 import time
+from collections import deque
 from pathlib import Path
 from contextlib import contextmanager
 
@@ -53,6 +55,11 @@ with database() as db:
       id TEXT PRIMARY KEY, project_id TEXT NOT NULL, state TEXT NOT NULL,
       step TEXT NOT NULL, progress INTEGER NOT NULL DEFAULT 0, error TEXT DEFAULT '',
       settings TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+    columns = {row['name'] for row in db.execute('PRAGMA table_info(processing_jobs)')}
+    for column, definition in {'detail': "TEXT NOT NULL DEFAULT ''", 'completed': 'INTEGER NOT NULL DEFAULT 0',
+                               'total': 'INTEGER NOT NULL DEFAULT 0', 'updated_at': 'REAL NOT NULL DEFAULT 0'}.items():
+        if column not in columns:
+            db.execute(f'ALTER TABLE processing_jobs ADD COLUMN {column} {definition}')
     db.execute("UPDATE processing_jobs SET state='interrupted',error='Application restarted; retry processing' WHERE state IN ('queued','running','cancelling')")
 
 JOB_LOCK = threading.RLock()
@@ -67,10 +74,66 @@ def job_row(job_id):
         raise HTTPException(404, 'Processing job not found')
     return dict(row)
 
-def job_update(job_id, state, step, progress, error=''):
+def job_update(job_id, state, step, progress, error='', detail='', completed=0, total=0):
     with database() as db:
-        db.execute('UPDATE processing_jobs SET state=?,step=?,progress=?,error=? WHERE id=?',
-                   (state,step,progress,error,job_id))
+        db.execute('UPDATE processing_jobs SET state=?,step=?,progress=?,error=?,detail=?,completed=?,total=?,updated_at=? WHERE id=?',
+                   (state,step,progress,error,detail,completed,total,time.time(),job_id))
+
+def run_worker_step(job_id, worker, payload, env, timeout=7200):
+    """Drain worker stderr while it runs; stdout remains a single JSON response."""
+    errors = deque(maxlen=30)
+    with tempfile.TemporaryFile(mode='w+t', encoding='utf-8') as output:
+        with JOB_LOCK:
+            if job_id in CANCELLED:
+                raise InterruptedError('Cancelled')
+            process = subprocess.Popen([worker], stdin=subprocess.PIPE, stdout=output, stderr=subprocess.PIPE,
+                                       text=True, encoding='utf-8', errors='replace', env=env)
+            RUNNING[job_id] = process
+
+        def read_stderr():
+            assert process.stderr is not None
+            for line in process.stderr:
+                line = line.rstrip()
+                if line.startswith('KOTOBA_PROGRESS '):
+                    try:
+                        event = json.loads(line[len('KOTOBA_PROGRESS '):])
+                        stage = event['stage']
+                        if stage not in {'vad','diarization','ruby-model','asr','aligner-model','alignment','translation'}:
+                            continue
+                        if job_id not in CANCELLED:
+                            job_update(job_id,'running',stage,max(20,min(89,int(event['progress']))),
+                                       detail=str(event.get('detail',''))[:160],
+                                       completed=max(0,int(event.get('completed',0))),
+                                       total=max(0,int(event.get('total',0))))
+                    except (KeyError,TypeError,ValueError,json.JSONDecodeError):
+                        pass
+                elif line:
+                    errors.append(line)
+        reader = threading.Thread(target=read_stderr, daemon=True)
+        reader.start()
+        try:
+            assert process.stdin is not None
+            process.stdin.write(json.dumps(payload))
+            process.stdin.close()
+            process.wait(timeout=timeout)
+            reader.join(timeout=5)
+            if job_id in CANCELLED:
+                raise InterruptedError('Cancelled')
+            if process.returncode:
+                raise RuntimeError('\n'.join(errors)[-600:] or 'AI worker failed')
+            output.seek(0)
+            return output.read()
+        except subprocess.TimeoutExpired as exc:
+            process.kill(); process.wait(); reader.join(timeout=5)
+            raise RuntimeError('AI worker timed out') from exc
+        except BrokenPipeError as exc:
+            process.wait(); reader.join(timeout=5)
+            if job_id in CANCELLED:
+                raise InterruptedError('Cancelled') from exc
+            raise RuntimeError('\n'.join(errors)[-600:] or 'AI worker exited before receiving input') from exc
+        finally:
+            with JOB_LOCK:
+                RUNNING.pop(job_id,None)
 
 def run_step(job_id, cmd, *, timeout, input_text=None, env=None):
     with JOB_LOCK:
@@ -469,8 +532,8 @@ def _process_job_inner(job_id: str, pid: str, request: PipelineRequest, worker: 
     # Worker reads one JSON request on stdin and returns {segments:[...]} on stdout.
     # No shell execution; worker executable is configured by the local operator.
     try:
-        output = run_step(job_id,[worker],input_text=json.dumps({'audio': str(audio), 'settings': request.model_dump()}),
-            env={**os.environ, **({'HF_TOKEN': get_token()} if get_token() else {}), 'PYTHONIOENCODING': 'utf-8'},timeout=7200)
+        output = run_worker_step(job_id,worker,{'audio': str(audio), 'settings': request.model_dump()},
+            env={**os.environ, **({'HF_TOKEN': get_token()} if get_token() else {}), 'PYTHONIOENCODING': 'utf-8'})
         job_update(job_id,'running','saving',90)
         response = json.loads(output)
         validated = [SegmentInput.model_validate(s) for s in response['segments']]
