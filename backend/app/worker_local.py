@@ -141,6 +141,28 @@ def speaker_for(turns,start,end):
 def clean_ruby(text):
     return re.sub(r'([々〆〇ヶ一-龯]+)\[([^\[\]]+)\]',r'\1',text)
 
+def split_subtitle(text, start, end):
+    """Split ASR output at sentence boundaries without cutting a ruby annotation."""
+    atoms=re.findall(r'[々〆〇ヶ一-龯]+\[[^\[\]]+\]|.', text, re.S)
+    chunks=[];piece=''
+    for atom in atoms:
+        piece+=atom
+        if atom in '。！？!?':
+            chunks.append(piece.strip());piece=''
+        elif len(clean_ruby(piece))>=24 and atom in '、，, 　':
+            chunks.append(piece.strip());piece=''
+        elif len(clean_ruby(piece))>=28:
+            chunks.append(piece.strip());piece=''
+    if piece.strip():chunks.append(piece.strip())
+    if len(chunks)<2:return [(text,start,end)]
+    lengths=[max(1,len(clean_ruby(c))) for c in chunks]
+    total=sum(lengths);cursor=start;result=[]
+    for index,chunk in enumerate(chunks):
+        boundary=end if index==len(chunks)-1 else start+(end-start)*sum(lengths[:index+1])/total
+        result.append((chunk,round(cursor,3),round(boundary,3)))
+        cursor=boundary
+    return result
+
 def translate(text, context):
     url=os.environ.get('KOTOBA_TRANSLATION_URL','http://127.0.0.1:8081/v1/chat/completions')
     prompt='Translate the following Japanese text into Vietnamese. Only output the translated result, without explanation.\n'
@@ -210,11 +232,13 @@ def run(request):
             write_wav(chunk,audio[round(start*RATE):round(end*RATE)])
             japanese=model.transcribe(audio=str(chunk))[0].text.strip()
             if not japanese:continue
-            chunk.rename(Path(temporary)/f'{len(segments)}.wav')
-            # Overlapping VAD windows can produce duplicate phrases; keep reviewable output.
-            segments.append({'start':round(start,3),'end':round(end,3),'japanese':japanese,
-               'vietnamese':'','speaker':speaker_for(turns,start,end) if show_speaker else '',
-               'flagged':limit_hit or (i>0 and start<windows[i-1][1]),'timing':[]})
+            # Keep each subtitle short. Align and translate the split lines separately.
+            for part,part_start,part_end in split_subtitle(japanese,start,end):
+                line_path=Path(temporary)/f'{len(segments)}.wav'
+                write_wav(line_path,audio[round(part_start*RATE):round(part_end*RATE)])
+                segments.append({'start':part_start,'end':part_end,'japanese':part,
+                   'vietnamese':'','speaker':speaker_for(turns,part_start,part_end) if show_speaker else '',
+                   'flagged':limit_hit or (i>0 and start<windows[i-1][1]),'timing':[]})
             report('asr',42+round(27*(i+1)/len(windows)),i+1,len(windows))
         del model;gc.collect()
         if torch.cuda.is_available():torch.cuda.empty_cache()
