@@ -115,3 +115,7 @@
  .video-stage .vi-overlay{font-size:12px}
 }
 @media(prefers-reduced-motion:reduce){.video-stage .jp-overlay .karaoke-active{transition:none}}
+
+.library-entry{border-radius:13px;transition:transform .2s,box-shadow .2s}
+.library-entry:hover,.library-entry:focus-within{transform:translateY(-3px);box-shadow:0 13px 34px #332b711c}
+.library-entry .library-item:hover{transform:none;box-shadow:none}
