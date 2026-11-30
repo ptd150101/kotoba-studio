@@ -71,6 +71,8 @@ if payload.get('action') == 'align':
     print(json.dumps({'timing':[{'text':'今日','start':0.1,'end':0.4}]}))
     sys.exit(0)
 assert payload['audio'].endswith('-audio.wav')
+print('KOTOBA_PROGRESS '+json.dumps({'stage':'startup','progress':20,'detail':'torch'}),file=sys.stderr,flush=True)
+time.sleep(.2)
 print('KOTOBA_PROGRESS '+json.dumps({'stage':'vad','progress':28,'total':2}),file=sys.stderr,flush=True)
 print('KOTOBA_PROGRESS '+json.dumps({'stage':'asr','progress':55,'completed':1,'total':2}),file=sys.stderr,flush=True)
 time.sleep(.4)
@@ -94,6 +96,7 @@ print(json.dumps({'segments':[{'start':0.1,'end':1.2,'japanese':'今日[きょ�
         if status['state'] in ('done','failed'):break
         time.sleep(.1)
     assert status['state']=='done',status
+    assert any(row['step']=='startup' and row['detail']=='torch' for row in observed),observed
     assert any(row['step']=='asr' and row['completed']==1 and row['total']==2 and row['progress']==55 for row in observed),observed
     project=client.get(f'/api/projects/{pid}').json()
     assert len(project['segments'])==1
