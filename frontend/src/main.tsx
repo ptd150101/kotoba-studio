@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { AudioLines, BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Clock3, CloudUpload, Download, FileAudio, FileText, Film, Globe2, Headphones, Languages, LayoutGrid, Menu, Moon, MoreHorizontal, Pause, Play, Plus, Search, Settings2, Sparkles, Sun, Trash2, Upload, WandSparkles, X } from 'lucide-react';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from './components/ui/select';
 import { VideoPlayer } from './components/VideoPlayer';
+import { subtitleLines } from './subtitle-layout';
 import { ProviderSettings, type PipelineSettings } from './components/ProviderSettings';
 import { Theme as AstryxTheme } from '@astryxdesign/core/theme';
 import { Button as AstryxButton } from '@astryxdesign/core/Button';
@@ -48,8 +49,16 @@ function alignedText(s:Segment,currentTime:number){
    progress=charPos/Math.max(1,clean.length);
   }
  }
- const content=rubyText(s.japanese);
- return <span className="karaoke-wrap" style={{'--karaoke-progress':`${(progress*100).toFixed(1)}%`} as React.CSSProperties}><span className="karaoke-base">{content}</span><span className="karaoke-active" aria-hidden="true">{content}</span></span>;
+ const lines=subtitleLines(s.japanese,window.innerWidth<600?13:21);
+ const position=progress*clean.length;
+ // Long cues advance by two-line pages without modifying the saved transcript.
+ const pageIndex=lines.findIndex((line,i)=>i%2===0&&position<=lines[Math.min(i+1,lines.length-1)].end);
+ const visible=lines.slice(Math.max(0,(pageIndex<0?Math.ceil(lines.length/2)-1:pageIndex/2))*2,Math.max(0,(pageIndex<0?Math.ceil(lines.length/2)-1:pageIndex/2))*2+2);
+ return <span className="karaoke-page">{visible.map((line,i)=>{
+  const lineProgress=Math.max(0,Math.min(1,(position-line.start)/Math.max(1,line.end-line.start)));
+  const content=rubyText(line.text);
+  return <span className="karaoke-wrap" key={i} style={{'--karaoke-progress':`${(lineProgress*100).toFixed(1)}%`} as React.CSSProperties}><span className="karaoke-base">{content}</span><span className="karaoke-active" aria-hidden="true">{content}</span></span>;
+ })}</span>;
 }
 function time(n:number){return `${Math.floor(n/60).toString().padStart(2,'0')}:${Math.floor(n%60).toString().padStart(2,'0')}`}
 async function request<T>(url:string, opts?:RequestInit):Promise<T>{const res=await fetch(url,opts);if(!res.ok){let msg='Request failed';try{const body=await res.json();msg=body.detail||msg}catch{}throw new Error(msg)}return res.status===204?undefined as T:res.json()}
