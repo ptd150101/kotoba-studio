@@ -220,9 +220,12 @@ def local_translator():
     return infer
 
 def run(request):
+    report('startup',20,detail='torch')
     import torch
+    report('startup',20,detail='asr-libraries')
     from huggingface_hub import snapshot_download
     from qwen_asr import Qwen3ASRModel,Qwen3ForcedAligner
+    report('startup',20,detail='audio')
     path=Path(request['audio']); settings=request['settings'];audio=read_wav(path)
     if request.get('action') == 'align':
         text=clean_ruby(request['japanese'])
@@ -236,11 +239,11 @@ def run(request):
             return {'timing':[{'text':word.text,'start':round(start+float(word.start_time),3),
                                'end':round(start+float(word.end_time),3)} for word in aligned]}
     duration=len(audio)/RATE
-    report('vad',21)
+    report('vad',21,detail=settings.get('vad','firered'))
     windows=vad_intervals(path,settings.get('vad','firered'),duration)
     report('vad',28,total=len(windows))
     if not windows:return {'segments':[]}
-    report('diarization',30)
+    report('diarization',30,detail=settings.get('diarization','auto'))
     turns,limit_hit=diarize(path,settings.get('diarization','auto'),audio)
     report('diarization',38,detail=f'{len(set(t[2] for t in turns))} speakers')
     distinct={t[2] for t in turns}
@@ -286,21 +289,24 @@ def run(request):
         del aligner;gc.collect()
         if torch.cuda.is_available():torch.cuda.empty_cache()
     if settings.get('translation','local')!='none':
-        report('translation',83,total=len(segments))
+        report('translation',83,total=len(segments),detail='hy-server')
         fallback=None
         previous=''
         for i,s in enumerate(segments):
             clean=clean_ruby(s['japanese'])
             try:
                 try:s['vietnamese']=translate(clean,previous)
-                except Exception:
-                    if fallback is None:fallback=local_translator()
+                except Exception as server_exc:
+                    if fallback is None:
+                        print(f'Hy-MT3 server unavailable, loading local fallback: {server_exc}',file=sys.stderr)
+                        report('translation',83,detail='local-fallback',completed=i,total=len(segments))
+                        fallback=local_translator()
                     s['vietnamese']=fallback(clean,previous)
             except Exception as exc:
                 print(f'Translation failed on line {i}: {exc}',file=sys.stderr)
                 s['flagged']=True
             previous=clean
-            report('translation',83+round(6*(i+1)/max(1,len(segments))),i+1,len(segments))
+            report('translation',83+round(6*(i+1)/max(1,len(segments))),i+1,len(segments),detail='local-fallback' if fallback else 'hy-server')
     return {'segments':segments}
 
 if __name__=='__main__':
