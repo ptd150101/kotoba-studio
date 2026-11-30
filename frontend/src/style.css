@@ -75,3 +75,10 @@
 .provider-install-progress>span{color:var(--sub);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .processing-status { display: grid; gap: var(--spacing-3); padding: var(--spacing-4); min-height: var(--spacing-20); }
 .processing-status p { margin: 0; overflow-wrap: anywhere; }
+.jp-overlay{font-size:clamp(18px,2vw,30px);max-width:100%;line-height:1.55}
+.subtitle-overlay{max-width:92%;margin-inline:auto}
+.jp-overlay .karaoke-wrap{display:inline-grid;position:relative;max-width:100%;overflow-wrap:anywhere}
+.jp-overlay .karaoke-base,.jp-overlay .karaoke-active{grid-area:1/1}
+.jp-overlay .karaoke-base,.jp-overlay .karaoke-base rt{color:rgba(255,255,255,.65);text-shadow:0 2px 4px rgba(0,0,0,.7)}
+.jp-overlay .karaoke-active,.jp-overlay .karaoke-active rt{color:#b5eddf;text-shadow:0 1px 4px rgba(0,0,0,.8)}
+.jp-overlay .karaoke-active{clip-path:inset(0 calc(100% - var(--karaoke-progress)) 0 0);pointer-events:none}
