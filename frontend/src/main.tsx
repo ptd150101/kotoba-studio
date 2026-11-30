@@ -37,15 +37,19 @@ const demo:Project = {id:'sample',name:'Một ngày ở Tokyo',duration:43,audio
 ]};
 function rubyText(source:string){const chunks=source.split(/([々〆〇ヶ一-龯]+\[[^\[\]]+\])/g).filter(Boolean);return chunks.map((s,i)=>{const m=s.match(/^([々〆〇ヶ一-龯]+)\[([^\[\]]+)\]$/);return m?<ruby key={i}>{m[1]}<rt>{m[2]}</rt></ruby>:<React.Fragment key={i}>{s}</React.Fragment>})}
 function alignedText(s:Segment,currentTime:number){
- if(!s.timing?.length)return rubyText(s.japanese);
- const units:{surface:string;reading?:string;start:number;end:number}[]=[];
- const pattern=/([々〆〇ヶ一-龯]+)\[([^\[\]]+)\]/g;let cursor=0;let position=0;let match:RegExpExecArray|null;
- const addPlain=(value:string)=>{for(const ch of value){units.push({surface:ch,start:position,end:position+ch.length});position+=ch.length}};
- while((match=pattern.exec(s.japanese))){addPlain(s.japanese.slice(cursor,match.index));units.push({surface:match[1],reading:match[2],start:position,end:position+match[1].length});position+=match[1].length;cursor=pattern.lastIndex}addPlain(s.japanese.slice(cursor));
- const clean=units.map(u=>u.surface).join('');let searchFrom=0;
- const ranges=s.timing.map(token=>{const start=clean.indexOf(token.text,searchFrom);if(start<0)return null;searchFrom=start+token.text.length;return {start,end:searchFrom,token}});
- if(ranges.some(r=>r===null))return rubyText(s.japanese);
- return units.map((u,i)=>{const r=ranges.find(r=>r&&r.start<u.end&&r.end>u.start);const state=!r?'waiting':currentTime>=r.token.end?'spoken':currentTime>=r.token.start?'speaking':'waiting';return <span className={state} key={i}>{u.reading?<ruby>{u.surface}<rt>{u.reading}</rt></ruby>:u.surface}</span>});
+ const clean=s.japanese.replace(/([々〆〇ヶ一-龯]+)\[[^\[\]]+\]/g,'$1');
+ let progress=Math.max(0,Math.min(1,(currentTime-s.start)/Math.max(.1,s.end-s.start)));
+ if(s.timing?.length){
+  let cursor=0;const ranges=s.timing.map(token=>{const pos=clean.indexOf(token.text,cursor);if(pos<0)return null;cursor=pos+token.text.length;return {start:pos,end:cursor,token}});
+  if(ranges.every(Boolean)){
+   const active=ranges.find(r=>r&&currentTime>=r.token.start&&currentTime<r.token.end);
+   const last=[...ranges].reverse().find(r=>r&&currentTime>=r.token.end);
+   const charPos=active?active.start+(active.end-active.start)*Math.max(0,Math.min(1,(currentTime-active.token.start)/Math.max(.08,active.token.end-active.token.start))):last?.end??0;
+   progress=charPos/Math.max(1,clean.length);
+  }
+ }
+ const content=rubyText(s.japanese);
+ return <span className="karaoke-wrap" style={{'--karaoke-progress':`${(progress*100).toFixed(1)}%`} as React.CSSProperties}><span className="karaoke-base">{content}</span><span className="karaoke-active" aria-hidden="true">{content}</span></span>;
 }
 function time(n:number){return `${Math.floor(n/60).toString().padStart(2,'0')}:${Math.floor(n%60).toString().padStart(2,'0')}`}
 async function request<T>(url:string, opts?:RequestInit):Promise<T>{const res=await fetch(url,opts);if(!res.ok){let msg='Request failed';try{const body=await res.json();msg=body.detail||msg}catch{}throw new Error(msg)}return res.status===204?undefined as T:res.json()}
