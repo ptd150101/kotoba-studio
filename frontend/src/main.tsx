@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { AudioLines, BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Clock3, CloudUpload, Download, FileAudio, FileText, Film, Globe2, Headphones, Languages, LayoutGrid, Menu, Moon, MoreHorizontal, Pause, Play, Plus, Search, Settings2, Sparkles, Sun, Trash2, Upload, WandSparkles, X } from 'lucide-react';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from './components/ui/select';
 import { VideoPlayer } from './components/VideoPlayer';
-import { subtitleLines } from './subtitle-layout';
+import { subtitlePages } from './subtitle-layout';
 import { ProviderSettings, type PipelineSettings } from './components/ProviderSettings';
 import { Theme as AstryxTheme } from '@astryxdesign/core/theme';
 import { Button as AstryxButton } from '@astryxdesign/core/Button';
@@ -49,12 +49,10 @@ function alignedText(s:Segment,currentTime:number){
    progress=charPos/Math.max(1,clean.length);
   }
  }
- const lines=subtitleLines(s.japanese,window.innerWidth<600?13:21);
+ const pages=subtitlePages(s.japanese,window.innerWidth<600?13:21);
  const position=progress*clean.length;
- // Long cues advance by two-line pages without modifying the saved transcript.
- const pageIndex=lines.findIndex((line,i)=>i%2===0&&position<=lines[Math.min(i+1,lines.length-1)].end);
- const visible=lines.slice(Math.max(0,(pageIndex<0?Math.ceil(lines.length/2)-1:pageIndex/2))*2,Math.max(0,(pageIndex<0?Math.ceil(lines.length/2)-1:pageIndex/2))*2+2);
- return <span className="karaoke-page">{visible.map((line,i)=>{
+ const visible=pages.find(page=>position<page.end)||pages[pages.length-1];
+ return <span className="karaoke-page">{visible.lines.map((line,i)=>{
   const lineProgress=Math.max(0,Math.min(1,(position-line.start)/Math.max(1,line.end-line.start)));
   const content=rubyText(line.text);
   return <span className="karaoke-wrap" key={i} style={{'--karaoke-progress':`${(lineProgress*100).toFixed(1)}%`} as React.CSSProperties}><span className="karaoke-base">{content}</span><span className="karaoke-active" aria-hidden="true">{content}</span></span>;
