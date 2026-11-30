@@ -37,6 +37,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install keyring fastapi httpx pytest python-multipart huggingface_hub numpy
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Test processing and exports
         run: PYTHONPATH=backend python -m pytest backend/tests/test_api.py -q
       - name: Check provider downloads
