@@ -22,6 +22,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from . import providers
 from .hf_credentials import get_token, save_token
+from .legacy_subtitles import compact
 
 ROOT = Path(os.environ.get("KOTOBA_DATA", Path(__file__).resolve().parents[1] / "data")).resolve()
 ROOT.mkdir(parents=True, exist_ok=True)
@@ -51,6 +52,8 @@ with database() as db:
       timing TEXT DEFAULT '[]', flagged INTEGER DEFAULT 0,
       FOREIGN KEY(project_id) REFERENCES projects(id))""")
     db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    db.execute("""CREATE TABLE IF NOT EXISTS subtitle_backups (
+      project_id TEXT PRIMARY KEY, segments TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
     db.execute("""CREATE TABLE IF NOT EXISTS processing_jobs (
       id TEXT PRIMARY KEY, project_id TEXT NOT NULL, state TEXT NOT NULL,
       step TEXT NOT NULL, progress INTEGER NOT NULL DEFAULT 0, error TEXT DEFAULT '',
@@ -347,6 +350,51 @@ def get_project(pid: str):
     with database() as db:
         segments = db.execute('SELECT * FROM segments WHERE project_id=? ORDER BY start,id', (pid,)).fetchall()
     return {**serialize_project(row), 'segments': [serialize_segment(s) for s in segments]}
+
+@app.get('/api/projects/{pid}/subtitles/compact')
+def compact_preview(pid: str):
+    original = get_project(pid)['segments']
+    updated, changed = compact(original)
+    with database() as db:
+        backup = db.execute('SELECT 1 FROM subtitle_backups WHERE project_id=?', (pid,)).fetchone()
+    return {'changed': changed, 'before': len(original), 'after': len(updated), 'can_undo': bool(backup)}
+
+@app.post('/api/projects/{pid}/subtitles/compact')
+def compact_saved_subtitles(pid: str):
+    original = get_project(pid)['segments']
+    updated, changed = compact(original)
+    if not changed:
+        return compact_preview(pid)
+    with database() as db:
+        active = db.execute("SELECT 1 FROM processing_jobs WHERE project_id=? AND state IN ('queued','running','cancelling')", (pid,)).fetchone()
+        if active:
+            raise HTTPException(409, 'Wait for processing to finish')
+        db.execute('INSERT OR IGNORE INTO subtitle_backups(project_id,segments) VALUES(?,?)',
+                   (pid, json.dumps(original, ensure_ascii=False)))
+        db.execute('DELETE FROM segments WHERE project_id=?', (pid,))
+        for item in updated:
+            db.execute('INSERT INTO segments(id,project_id,start,end,japanese,vietnamese,speaker,timing,flagged) VALUES(?,?,?,?,?,?,?,?,?)',
+                       (item['id'] or str(uuid.uuid4()), pid, item['start'], item['end'], item['japanese'],
+                        item['vietnamese'], item['speaker'], json.dumps(item['timing']), int(item['flagged'])))
+    return compact_preview(pid)
+
+@app.post('/api/projects/{pid}/subtitles/restore')
+def restore_saved_subtitles(pid: str):
+    project_or_404(pid)
+    with database() as db:
+        active = db.execute("SELECT 1 FROM processing_jobs WHERE project_id=? AND state IN ('queued','running','cancelling')", (pid,)).fetchone()
+        if active:
+            raise HTTPException(409, 'Wait for processing to finish')
+        backup = db.execute('SELECT segments FROM subtitle_backups WHERE project_id=?', (pid,)).fetchone()
+        if not backup:
+            raise HTTPException(404, 'No subtitle backup')
+        db.execute('DELETE FROM segments WHERE project_id=?', (pid,))
+        for item in json.loads(backup['segments']):
+            db.execute('INSERT INTO segments(id,project_id,start,end,japanese,vietnamese,speaker,timing,flagged) VALUES(?,?,?,?,?,?,?,?,?)',
+                       (item['id'], pid, item['start'], item['end'], item['japanese'], item['vietnamese'],
+                        item['speaker'], json.dumps(item['timing']), int(item['flagged'])))
+        db.execute('DELETE FROM subtitle_backups WHERE project_id=?', (pid,))
+    return compact_preview(pid)
 
 @app.patch('/api/projects/{pid}/audio')
 def choose_audio(pid: str, selection: Selection):

@@ -161,3 +161,21 @@ def test_cancelled_job_preserves_existing_transcript(tmp_path, monkeypatch):
         time.sleep(.1)
     assert status['state']=='cancelled',status
     assert client.get(f'/api/projects/{pid}').json()['segments'][0]['id']==saved['id']
+
+def test_compact_existing_project_and_restore():
+    project=create(); pid=project['id']
+    original='今日[きょう]はいい天気[てんき]ですね。明日[あした]も散歩[さんぽ]に行[い]きましょう。'
+    saved=client.post(f'/api/projects/{pid}/segments',json={'start':0,'end':1.8,'japanese':original,
+        'vietnamese':'Hôm nay trời đẹp. Ngày mai cùng đi dạo nhé.',
+        'timing':[{'text':'今日','start':0.1,'end':0.3}]}).json()
+    preview=client.get(f'/api/projects/{pid}/subtitles/compact').json()
+    assert preview['changed']==1 and preview['after']==2
+    done=client.post(f'/api/projects/{pid}/subtitles/compact')
+    assert done.status_code==200 and done.json()['can_undo']
+    lines=client.get(f'/api/projects/{pid}').json()['segments']
+    assert len(lines)==2 and lines[0]['id']==saved['id']
+    assert ''.join(s['japanese'] for s in lines)==original
+    assert all(s['flagged'] for s in lines)
+    assert [s['vietnamese'] for s in lines]==['Hôm nay trời đẹp.','Ngày mai cùng đi dạo nhé.']
+    assert client.post(f'/api/projects/{pid}/subtitles/restore').status_code==200
+    assert client.get(f'/api/projects/{pid}').json()['segments']==[saved]
