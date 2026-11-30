@@ -31,8 +31,8 @@ function clickNamed(kind,name){
 const url=process.env.KOTOBA_TEST_URL||'http://127.0.0.1:5173/';
 tool('navigate_page','1','--url',url);
 inspect('desktop Vietnamese');
-for(const [label,option] of [['English','English'],['Japanese','日本語'],['Vietnamese','Tiếng Việt']]){
- clickNamed('combobox','Ngôn ngữ');
+for(const [label,option,trigger] of [['English','English','Ngôn ngữ'],['Japanese','日本語','Language'],['Vietnamese','Tiếng Việt','言語']]){
+ clickNamed('combobox',trigger);
  clickNamed('option',option);
  inspect(`desktop ${label}`);
 }
