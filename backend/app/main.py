@@ -51,6 +51,9 @@ with database() as db:
       timing TEXT DEFAULT '[]', flagged INTEGER DEFAULT 0,
       FOREIGN KEY(project_id) REFERENCES projects(id))""")
     db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    db.execute("""CREATE TABLE IF NOT EXISTS deletion_jobs (
+      project_id TEXT PRIMARY KEY, state TEXT NOT NULL, error TEXT DEFAULT '',
+      updated_at REAL NOT NULL DEFAULT 0)""")
     db.execute("""CREATE TABLE IF NOT EXISTS processing_jobs (
       id TEXT PRIMARY KEY, project_id TEXT NOT NULL, state TEXT NOT NULL,
       step TEXT NOT NULL, progress INTEGER NOT NULL DEFAULT 0, error TEXT DEFAULT '',
@@ -341,35 +344,52 @@ def create_project(name: str = Form(...), file: UploadFile = File(...)):
         path.unlink(missing_ok=True)
         raise
 
-@app.delete('/api/projects/{pid}', status_code=204)
+def _cleanup_project_files(pid: str):
+    """Retry locked Windows media files after the player has unmounted."""
+    for attempt in range(12):
+        try:
+            files = [p for pattern in (f'{pid}.*', f'{pid}-*')
+                     for p in ROOT.glob(pattern) if p.is_file()]
+            for path in files:
+                path.unlink(missing_ok=True)
+            with database() as db:
+                db.execute("UPDATE deletion_jobs SET state='done',error='',updated_at=? WHERE project_id=?",
+                           (time.time(),pid))
+            return
+        except OSError as exc:
+            with database() as db:
+                db.execute("UPDATE deletion_jobs SET state='pending',error=?,updated_at=? WHERE project_id=?",
+                           (str(exc)[-300:],time.time(),pid))
+            time.sleep(5)
+    with database() as db:
+        db.execute("UPDATE deletion_jobs SET state='failed',updated_at=? WHERE project_id=?",
+                   (time.time(),pid))
+
+@app.delete('/api/projects/{pid}', status_code=202)
 def delete_project(pid: str):
-    project_or_404(pid)
-    # Only touch files created under this project's UUID inside the app data directory.
     with JOB_LOCK:
+        project_or_404(pid)
         with database() as db:
             active = db.execute("SELECT 1 FROM processing_jobs WHERE project_id=? AND state IN ('queued','running','cancelling')", (pid,)).fetchone()
             if active:
                 raise HTTPException(409, 'Wait for processing to finish before deleting this lesson')
-        files = [p for pattern in (f'{pid}.*', f'{pid}-*') for p in ROOT.glob(pattern) if p.is_file()]
-        staged = []
-        try:
-            for path in files:
-                temporary = path.with_name(path.name + '.deleting-' + uuid.uuid4().hex)
-                path.rename(temporary)
-                staged.append((path, temporary))
-            with database() as db:
-                db.execute('DELETE FROM segments WHERE project_id=?', (pid,))
-                db.execute('DELETE FROM processing_jobs WHERE project_id=?', (pid,))
-                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='subtitle_backups'").fetchone():
-                    db.execute('DELETE FROM subtitle_backups WHERE project_id=?', (pid,))
-                db.execute('DELETE FROM projects WHERE id=?', (pid,))
-        except Exception:
-            for original, temporary in reversed(staged):
-                temporary.rename(original)
-            raise
-        for _, temporary in staged:
-            temporary.unlink(missing_ok=True)
-    return Response(status_code=204)
+            db.execute('DELETE FROM segments WHERE project_id=?', (pid,))
+            db.execute('DELETE FROM processing_jobs WHERE project_id=?', (pid,))
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='subtitle_backups'").fetchone():
+                db.execute('DELETE FROM subtitle_backups WHERE project_id=?', (pid,))
+            db.execute('DELETE FROM projects WHERE id=?', (pid,))
+            db.execute("INSERT OR REPLACE INTO deletion_jobs(project_id,state,error,updated_at) VALUES(?,'pending','',?)",
+                       (pid,time.time()))
+        threading.Thread(target=_cleanup_project_files,args=(pid,),daemon=True).start()
+    return {'project_id':pid,'state':'pending'}
+
+@app.get('/api/deletions/{pid}')
+def deletion_status(pid: str):
+    with database() as db:
+        row = db.execute('SELECT * FROM deletion_jobs WHERE project_id=?', (pid,)).fetchone()
+    if not row:
+        raise HTTPException(404,'Deletion job not found')
+    return dict(row)
 
 @app.get('/api/projects/{pid}')
 def get_project(pid: str):
@@ -742,3 +762,9 @@ def render_video(pid: str, preview: bool = False):
                 return FileResponse(output,media_type='video/mp4',headers={'Content-Disposition':'inline'})
             return FileResponse(output,media_type='video/mp4',filename='kotoba-lesson.mp4')
     raise HTTPException(500, 'Rendering failed: ' + done.stderr[-400:])
+
+# Resume media cleanup if Windows released a locked file after an application restart.
+with database() as db:
+    pending_deletions = [r['project_id'] for r in db.execute("SELECT project_id FROM deletion_jobs WHERE state IN ('pending','failed')")]
+for pending_pid in pending_deletions:
+    threading.Thread(target=_cleanup_project_files,args=(pending_pid,),daemon=True).start()
