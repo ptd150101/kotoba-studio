@@ -142,25 +142,52 @@ def clean_ruby(text):
     return re.sub(r'([々〆〇ヶ一-龯]+)\[([^\[\]]+)\]',r'\1',text)
 
 def split_subtitle(text, start, end):
-    """Split ASR output at sentence boundaries without cutting a ruby annotation."""
-    atoms=re.findall(r'[々〆〇ヶ一-龯]+\[[^\[\]]+\]|.', text, re.S)
-    chunks=[];piece=''
-    for atom in atoms:
-        piece+=atom
-        if atom in '。！？!?':
-            chunks.append(piece.strip());piece=''
-        elif len(clean_ruby(piece))>=24 and atom in '、，, 　':
-            chunks.append(piece.strip());piece=''
-        elif len(clean_ruby(piece))>=28:
-            chunks.append(piece.strip());piece=''
-    if piece.strip():chunks.append(piece.strip())
-    if len(chunks)<2:return [(text,start,end)]
-    lengths=[max(1,len(clean_ruby(c))) for c in chunks]
-    total=sum(lengths);cursor=start;result=[]
-    for index,chunk in enumerate(chunks):
-        boundary=end if index==len(chunks)-1 else start+(end-start)*sum(lengths[:index+1])/total
-        result.append((chunk,round(cursor,3),round(boundary,3)))
-        cursor=boundary
+    """Build short cues at punctuation or phrase boundaries, keeping Ruby intact."""
+    atoms = re.findall(r'[々〆〇ヶ一-龯]+\[[^\[\]]+\]|.', text, re.S)
+    def length(part):
+        return len(clean_ruby(part))
+    chunks = []
+    cursor = 0
+    while cursor < len(atoms):
+        remaining = ''.join(atoms[cursor:])
+        if length(remaining) <= 36:
+            sentence_end = next((i+1 for i in range(cursor, len(atoms)-1)
+                if clean_ruby(atoms[i]) in '。！？!?' and
+                length(''.join(atoms[cursor:i+1])) >= 8 and
+                length(''.join(atoms[i+1:])) >= 8), None)
+            if sentence_end:
+                chunks.append(''.join(atoms[cursor:sentence_end]))
+                cursor = sentence_end
+                continue
+            chunks.append(remaining)
+            break
+        count = 0
+        candidates = []
+        for index in range(cursor, len(atoms)):
+            count += length(atoms[index])
+            if count > 36:
+                break
+            tail = length(''.join(atoms[index+1:]))
+            if 0 < tail < 7:
+                continue
+            ending = clean_ruby(atoms[index])
+            bonus = 18 if ending in '。！？!?' else 7 if ending in '、，,' else 2 if ending in 'はがをにでとへもねよ' else 0
+            if count >= 9:
+                candidates.append((bonus - abs(count-30)*.35, index+1))
+        stop = max(candidates)[1] if candidates else min(cursor+1,len(atoms))
+        chunks.append(''.join(atoms[cursor:stop]))
+        cursor = stop
+    if len(chunks) < 2:
+        return [(text, start, end)]
+    lengths = [max(1,length(c)) for c in chunks]
+    total = sum(lengths)
+    result = []
+    used = 0
+    for index, chunk in enumerate(chunks):
+        a = start + (end-start)*used/total
+        used += lengths[index]
+        b = end if index == len(chunks)-1 else start + (end-start)*used/total
+        result.append((chunk, round(a,3), round(b,3)))
     return result
 
 def translate(text, context):

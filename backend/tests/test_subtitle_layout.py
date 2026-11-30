@@ -13,4 +13,10 @@ def test_unpunctuated_speech_is_bounded():
     text='日本語[にほんご]を勉強[べんきょう]します' * 8
     parts=split_subtitle(text,0,15)
     assert len(parts)>2
-    assert all(len(clean_ruby(line))<=30 for line,_,_ in parts)
+    assert all(len(clean_ruby(line))<=36 for line,_,_ in parts)
+
+def test_no_single_character_last_cue():
+    text='兄[あに]は大学[だいがく]で英語[えいご]を勉強[べんきょう]していますから英語[えいご]が上手[じょうず]です。' * 2
+    parts=split_subtitle(text,0,12)
+    assert ''.join(part for part,_,_ in parts)==text
+    assert all(7<=len(clean_ruby(part))<=36 for part,_,_ in parts)
