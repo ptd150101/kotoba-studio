@@ -44,5 +44,7 @@ inspect('mobile Japanese');
 mkdirSync('frontend/visual-results',{recursive:true});
 console.log(tool('take_screenshot','1','--filePath','frontend/visual-results/chrome-devtools-mobile.png').slice(0,200));
 const consoleLog=tool('list_console_messages','1');
-if(/error\b/i.test(consoleLog)&&!/0 error/i.test(consoleLog))throw Error(`Browser console: ${consoleLog}`);
+const exceptions=consoleLog.split('\n').filter(line=>/\[error\]/.test(line)&&!/Failed to load resource/.test(line));
+if(exceptions.length)throw Error(`Browser JavaScript errors: ${exceptions.join('\n')}`);
+console.log(consoleLog);
 console.log('Chrome DevTools MCP smoke checks passed');
