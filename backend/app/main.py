@@ -341,6 +341,36 @@ def create_project(name: str = Form(...), file: UploadFile = File(...)):
         path.unlink(missing_ok=True)
         raise
 
+@app.delete('/api/projects/{pid}', status_code=204)
+def delete_project(pid: str):
+    project_or_404(pid)
+    # Only touch files created under this project's UUID inside the app data directory.
+    with JOB_LOCK:
+        with database() as db:
+            active = db.execute("SELECT 1 FROM processing_jobs WHERE project_id=? AND state IN ('queued','running','cancelling')", (pid,)).fetchone()
+            if active:
+                raise HTTPException(409, 'Wait for processing to finish before deleting this lesson')
+        files = [p for pattern in (f'{pid}.*', f'{pid}-*') for p in ROOT.glob(pattern) if p.is_file()]
+        staged = []
+        try:
+            for path in files:
+                temporary = path.with_name(path.name + '.deleting-' + uuid.uuid4().hex)
+                path.rename(temporary)
+                staged.append((path, temporary))
+            with database() as db:
+                db.execute('DELETE FROM segments WHERE project_id=?', (pid,))
+                db.execute('DELETE FROM processing_jobs WHERE project_id=?', (pid,))
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='subtitle_backups'").fetchone():
+                    db.execute('DELETE FROM subtitle_backups WHERE project_id=?', (pid,))
+                db.execute('DELETE FROM projects WHERE id=?', (pid,))
+        except Exception:
+            for original, temporary in reversed(staged):
+                temporary.rename(original)
+            raise
+        for _, temporary in staged:
+            temporary.unlink(missing_ok=True)
+    return Response(status_code=204)
+
 @app.get('/api/projects/{pid}')
 def get_project(pid: str):
     row = project_or_404(pid)
