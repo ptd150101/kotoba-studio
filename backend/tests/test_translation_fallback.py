@@ -2,6 +2,45 @@ from app.worker_local import translate_segments
 import pytest
 
 
+def test_local_translator_omits_unused_token_type_ids(monkeypatch, tmp_path):
+    import contextlib
+    import sys
+    from types import SimpleNamespace
+    from app import worker_local
+
+    (tmp_path / 'hy-transformers').mkdir()
+    monkeypatch.setattr(worker_local, 'MODEL_ROOT', tmp_path)
+
+    class Inputs(dict):
+        def to(self, device):
+            return self
+
+    class Tokenizer:
+        def apply_chat_template(self, *args, **kwargs):
+            return Inputs(input_ids=SimpleNamespace(shape=(1, 2)), token_type_ids='unsupported')
+
+        def decode(self, tokens, **kwargs):
+            return 'Bản dịch'
+
+    class Model:
+        device = 'cpu'
+
+        def eval(self):
+            pass
+
+        def generate(self, **kwargs):
+            assert 'token_type_ids' not in kwargs
+            assert 'input_ids' in kwargs
+            return [[0, 1, 2]]
+
+    monkeypatch.setitem(sys.modules, 'torch', SimpleNamespace(float16='fp16', inference_mode=contextlib.nullcontext))
+    monkeypatch.setitem(sys.modules, 'transformers', SimpleNamespace(
+        AutoTokenizer=SimpleNamespace(from_pretrained=lambda *a, **kw: Tokenizer()),
+        AutoModelForCausalLM=SimpleNamespace(from_pretrained=lambda *a, **kw: Model()),
+    ))
+    assert worker_local.local_translator()('こんにちは', '') == 'Bản dịch'
+
+
 def test_server_failure_switches_once_and_reuses_local_translator():
     calls={'server':0,'load':0}
     def server(*_):
