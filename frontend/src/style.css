@@ -130,3 +130,7 @@
 .video-stage .jp-overlay .karaoke-token rt{color:inherit;-webkit-text-stroke:.6px #080b13}
 .performance-report{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:12px;margin-top:10px;border:1px solid var(--line);border-radius:10px;background:var(--bg);font-size:12px}
 .performance-report strong{color:var(--text)}.performance-report>span{color:var(--sub)}.performance-stages{display:flex;flex-wrap:wrap;gap:6px;width:100%}.performance-stages span{padding:4px 7px;border-radius:6px;background:var(--paper);color:var(--sub);font-variant-numeric:tabular-nums}
+
+.alert.success{transition:opacity .4s ease,transform .4s ease}
+.alert.success.leaving{opacity:0;transform:translateY(-6px);pointer-events:none}
+@media (prefers-reduced-motion:reduce){.alert.success{transition:none}}
