@@ -249,13 +249,18 @@ def translate_segments(segments, server=translate, fallback_factory=local_transl
                     server_available=False
                     print(f'Hy-MT3 server unavailable, loading local fallback: {server_exc}',file=sys.stderr)
                     report('translation',83,detail='local-fallback',completed=i,total=len(segments))
-                    fallback=fallback_factory()
+                    try:
+                        fallback=fallback_factory()
+                    except Exception as load_exc:
+                        raise RuntimeError(f'Both translation providers are unavailable; local model failed to load: {load_exc}') from load_exc
                     s['vietnamese']=fallback(clean,previous)
             else:
                 s['vietnamese']=fallback(clean,previous)
         except Exception as exc:
             print(f'Translation failed on line {i}: {exc}',file=sys.stderr)
             s['flagged']=True
+            if not server_available and fallback is None:
+                raise RuntimeError('Translation stopped because neither provider is available') from exc
         previous=clean
         report('translation',83+round(6*(i+1)/max(1,len(segments))),i+1,len(segments),detail='local-fallback' if fallback else 'hy-server')
     metric_since('translation',started,segment_count=len(segments),provider='local-fallback' if fallback else 'hy-server')
@@ -281,8 +286,9 @@ def run(request):
             model_id=str(MODEL_ROOT / 'qwen-aligner') if (MODEL_ROOT / 'qwen-aligner').exists() else 'Qwen/Qwen3-ForcedAligner-0.6B'
             aligner=Qwen3ForcedAligner.from_pretrained(model_id,dtype=torch.float16,device_map='cuda:0')
             aligned=aligner.align(audio=str(chunk),text=text,language='Japanese')[0]
-            return {'timing':[{'text':word.text,'start':round(start+float(word.start_time),3),
-                               'end':round(start+float(word.end_time),3)} for word in aligned]}
+            from .timing import map_tokens
+            words=[{'text':word.text,'start_time':word.start_time,'end_time':word.end_time} for word in aligned]
+            return {'timing':map_tokens(request['japanese'],words,start,end)}
     duration=len(audio)/RATE
     report('vad',21,detail=settings.get('vad','firered'))
     started=time.perf_counter()
@@ -306,7 +312,7 @@ def run(request):
     metric_since('asr_load',started)
     report('asr',42,total=len(windows))
     asr_started=time.perf_counter()
-    from .timing import map_tokens, split_aligned, deduplicate_overlap
+    from .timing import map_tokens, split_aligned, deduplicate_overlap, timing_quality
     candidates=[]
     with tempfile.TemporaryDirectory() as temporary:
         asr_started=time.perf_counter()
@@ -343,7 +349,7 @@ def run(request):
                 part['vietnamese']=''
                 part['speaker']=speaker_for(turns,part['start'],part['end']) if show_speaker else ''
                 part['flagged']=part['flagged'] or limit_hit or (window_index>0 and start<windows[window_index-1][1])
-                part['alignment_status']='aligned' if part['timing'] and not part['flagged'] else 'partial'
+                part['alignment_status']=timing_quality(part['japanese'],part['start'],part['end'],part['timing'])
                 segments.append(part)
             report('alignment',72+round(10*(i+1)/max(1,len(candidates))),i+1,len(candidates))
         del aligner;gc.collect()

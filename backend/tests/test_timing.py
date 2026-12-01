@@ -1,4 +1,4 @@
-from app.timing import map_tokens, split_aligned, deduplicate_overlap, plain_with_offsets
+from app.timing import map_tokens, split_aligned, deduplicate_overlap, plain_with_offsets, timing_quality
 
 
 def test_align_then_split_keeps_readings_and_absolute_timing():
@@ -33,6 +33,24 @@ def test_dedup_requires_time_overlap_not_just_repeated_text():
 
 def test_ruby_offsets_keep_complete_annotation():
     assert plain_with_offsets('日本語[にほんご]です')[0]=='日本語です'
+
+def test_leading_unaligned_character_keeps_cue_relative_offset():
+    source='「今日[きょう]は日本語[にほんご]を勉強[べんきょう]します。'
+    words=[{'text':text,'start_time':i*.5,'end_time':(i+1)*.5} for i,text in
+           enumerate(('今日','は','日本語','を','勉強','します'))]
+    cues=split_aligned(source,0,5,map_tokens(source,words,0,5),max_chars=5)
+    assert cues[0]['japanese'].startswith('「')
+    assert cues[0]['timing'][0]['char_start']==1
+    assert cues[1]['timing'][0]['char_start']==0
+
+def test_timing_quality_rejects_nonfinite_reversed_and_out_of_bounds_offsets():
+    good=map_tokens('今日[きょう]です。',[{'text':'今日','start_time':0,'end_time':.4},
+                                  {'text':'です','start_time':.5,'end_time':.8}],0,1)
+    assert timing_quality('今日[きょう]です。',0,1,good)=='aligned'
+    assert timing_quality('今日[きょう]です。',0,1,[{**good[0],'end':float('nan')}])=='failed'
+    assert timing_quality('今日[きょう]です。',0,1,[{**good[0],'char_end':40}])=='failed'
+    assert timing_quality('今日[きょう]です。',0,1,list(reversed(good)))=='failed'
+    assert timing_quality('今日[きょう]です。',0,1,good[:1])=='partial'
 
 def test_partial_mapping_keeps_other_tokens():
     tokens=map_tokens('今日は学校。',[

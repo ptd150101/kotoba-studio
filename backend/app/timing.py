@@ -6,6 +6,7 @@ character offsets and an explicit alignment status; old timing arrays remain rea
 from __future__ import annotations
 
 import re
+import math
 import unicodedata
 from difflib import SequenceMatcher
 
@@ -64,6 +65,42 @@ def map_tokens(ruby: str, raw: list[dict], offset: float, audio_end: float) -> l
     return result
 
 
+def timing_quality(ruby: str, start: float, end: float, tokens: list[dict]) -> str:
+    """Reject unsafe timing and distinguish partial text coverage from valid alignment."""
+    clean, _ = plain_with_offsets(ruby)
+    if not tokens:
+        return 'failed'
+    previous_start = start
+    previous_end = start
+    previous_char = 0
+    covered = set()
+    partial = False
+    for token in tokens:
+        a, b = token.get('start'), token.get('end')
+        if (not isinstance(a, (int, float)) or not isinstance(b, (int, float))
+                or not math.isfinite(a) or not math.isfinite(b)
+                or a < start - .1 or b > end + .1 or b <= a or a < previous_start - .01):
+            return 'failed'
+        previous_start = a
+        if a < previous_end - .1:
+            partial = True
+        previous_end = max(previous_end, b)
+        if token.get('status') not in ('aligned', 'partial'):
+            partial = True
+            continue
+        left, right = token.get('char_start'), token.get('char_end')
+        if (not isinstance(left, int) or not isinstance(right, int)
+                or left < previous_char or left < 0 or right <= left or right > len(clean)):
+            return 'failed'
+        previous_char = right
+        covered.update(range(left, right))
+        partial |= token.get('status') == 'partial'
+    spoken = {i for i, char in enumerate(clean) if normalized(char)}
+    if not covered:
+        return 'failed'
+    return 'partial' if partial or not spoken.issubset(covered) else 'aligned'
+
+
 def split_aligned(ruby: str, start: float, end: float, tokens: list[dict], max_chars: int = 30) -> list[dict]:
     clean, ends = plain_with_offsets(ruby)
     valid = [t for t in tokens if t.get('status') in ('aligned','partial') and 'char_end' in t]
@@ -90,11 +127,12 @@ def split_aligned(ruby: str, start: float, end: float, tokens: list[dict], max_c
         groups.append(valid[left:cut]); left = cut
     output=[]
     ruby_start=0
+    clean_start=0
     for index, group in enumerate(groups):
         next_clean = groups[index+1][0]['char_start'] if index+1<len(groups) else len(clean)
         ruby_end = ends[next_clean-1] if next_clean else 0
-        subset = [{**t,'char_start':t['char_start']-group[0]['char_start'],
-                   'char_end':t['char_end']-group[0]['char_start']} for t in group]
+        subset = [{**t,'char_start':t['char_start']-clean_start,
+                   'char_end':t['char_end']-clean_start} for t in group]
         cue_start = max(start, group[0]['start'] - .08, output[-1]['end'] if output else start)
         cue_end = min(end, group[-1]['end'] + .12)
         if index+1<len(groups):
@@ -106,6 +144,7 @@ def split_aligned(ruby: str, start: float, end: float, tokens: list[dict], max_c
                        'end':round(max(cue_start+.01,cue_end),3), 'timing':subset,
                        'flagged':has_unaligned or any(t.get('status')!='aligned' for t in subset)})
         ruby_start=ruby_end
+        clean_start=next_clean
     for token in (t for t in tokens if t.get('status') == 'unaligned'):
         if not any(token in cue['timing'] for cue in output):
             nearest=min(output,key=lambda cue:abs((cue['start']+cue['end'])/2-token['start']))
