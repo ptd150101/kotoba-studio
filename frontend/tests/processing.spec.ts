@@ -1,6 +1,26 @@
 import {test,expect} from '@playwright/test';
+import {resolve} from 'node:path';
 
 const project={id:'p1',name:'Bài thử',duration:30,audio_streams:[{index:1,channels:2,language:'jpn',title:''}],audio_stream:1,channel:'mix',status:'ready',created_at:'',segments:[]};
+
+test('success notice fades after upload and resets on another save',async({page})=>{
+ await page.route('**/api/projects',route=>route.request().method()==='POST'?route.fulfill({json:project}):route.fulfill({json:[]}));
+ await page.route('**/api/projects/p1/jobs',route=>route.fulfill({json:[]}));
+ await page.route('**/api/projects/p1/audio',route=>route.fulfill({json:project}));
+ await page.goto('/');
+ await page.getByRole('button',{name:'Tạo bài học mới'}).first().click();
+ await page.locator('input[type=file]').setInputFiles(resolve('tests/fixtures/clip.mp4'));
+ await page.getByRole('dialog').getByRole('button',{name:'Tải video lên'}).click();
+ await expect(page.getByRole('heading',{name:'Bài thử'})).toBeVisible();
+ const save=page.getByRole('button',{name:'Lưu câu'}).first();
+ await save.click();
+ await expect(page.locator('.alert.success')).toContainText('Đã lưu');
+ await expect(page.locator('.alert.success')).toHaveClass(/leaving/,{timeout:5000});
+ await expect(page.locator('.alert.success')).toHaveCount(0);
+ await save.click();
+ await expect(page.locator('.alert.success')).toContainText('Đã lưu');
+ await expect(page.locator('.alert.success')).toHaveCount(0,{timeout:5000});
+});
 
 test('audio selection error blocks AI processing',async({page})=>{
  let processCalls=0;

@@ -46,13 +46,6 @@ test('upload video, select audio, edit transcript and export',async({page})=>{
  await page.getByRole('dialog').getByRole('button',{name:'Tải video lên'}).click();
  await expect(page.getByRole('heading',{name:'Bài kiểm thử'})).toBeVisible();
  await expect(page.getByText('Chưa có câu thoại nào')).toBeVisible();
- await page.getByRole('button',{name:'Lưu câu'}).first().click();
- await expect(page.locator('.alert.success')).toContainText('Đã lưu');
- await expect(page.locator('.alert.success')).toHaveClass(/leaving/,{timeout:5000});
- await expect(page.locator('.alert.success')).toHaveCount(0);
- await page.getByRole('button',{name:'Lưu câu'}).first().click();
- await expect(page.locator('.alert.success')).toContainText('Đã lưu');
- await expect(page.locator('.alert.success')).toHaveCount(0,{timeout:5000});
  await page.getByRole('combobox',{name:'Kiểu phụ đề'}).click();
  await page.getByRole('option',{name:'Sát lời nói'}).click();
  await expect(page.getByRole('combobox',{name:'Kiểu phụ đề'})).toContainText('Sát lời nói');
