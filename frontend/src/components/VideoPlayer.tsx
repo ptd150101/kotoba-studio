@@ -12,6 +12,21 @@ export function VideoPlayer({src,poster,duration,active,currentTime,onTime,seekT
  useEffect(()=>{if(!pseudoFull)return;const escape=(event:KeyboardEvent)=>{if(event.key==='Escape')setPseudoFull(false)};document.addEventListener('keydown',escape);document.body.style.overflow='hidden';return()=>{document.removeEventListener('keydown',escape);document.body.style.overflow=''}},[pseudoFull]);
  useEffect(()=>{if(seekTo&&video.current){video.current.currentTime=seekTo.time;video.current.play().catch(()=>{})}},[seekTo]);
  useEffect(()=>{if(loop&&loopTarget&&video.current&&currentTime>=loopTarget.end){video.current.currentTime=loopTarget.start;onTime(loopTarget.start)}},[loop,loopTarget,currentTime,onTime]);
+ useEffect(()=>{
+  const el=video.current,root=player.current;if(!el||!root)return;
+  let frame=0,raf=0,stopped=false;
+  const paint=()=>{const now=el.currentTime;root.querySelectorAll<HTMLElement>('.karaoke-token[data-start]').forEach(token=>{
+   const start=Number(token.dataset.start),end=Number(token.dataset.end);
+   token.classList.toggle('active',now>=start&&now<end);
+   token.classList.toggle('completed',now>=end);
+   token.classList.toggle('upcoming',now<start);
+  })};
+  const next=()=>{if(stopped)return;paint();if('requestVideoFrameCallback' in el){frame=el.requestVideoFrameCallback(next)}else{raf=requestAnimationFrame(next)}};
+  const refresh=()=>paint();
+  el.addEventListener('seeked',refresh);el.addEventListener('pause',refresh);
+  next();
+  return()=>{stopped=true;if(frame&&'cancelVideoFrameCallback' in el)el.cancelVideoFrameCallback(frame);cancelAnimationFrame(raf);el.removeEventListener('seeked',refresh);el.removeEventListener('pause',refresh)};
+ },[]);
  const toggle=()=>{const el=video.current;if(!el)return;el.paused?el.play().catch(()=>{}):el.pause()};
  const seek=(seconds:number)=>{if(video.current){video.current.currentTime=Math.max(0,Math.min(video.current.duration||duration,video.current.currentTime+seconds));onTime(video.current.currentTime)}};
  const fullscreen=async()=>{if(pseudoFull){setPseudoFull(false);return}if(document.fullscreenElement){await document.exitFullscreen();return}try{await player.current?.requestFullscreen()}catch{setPseudoFull(true)}};
