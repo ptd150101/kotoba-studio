@@ -171,7 +171,7 @@ def test_delete_lesson_removes_project_files_and_related_records():
     import sqlite3
     project=create(); pid=project['id']
     root=Path(os.environ['KOTOBA_DATA'])
-    video=next(root.glob(pid+'.*'))
+    video=Path(project['video_path'])
     preview=root / f'{pid}-0-mix-preview.mp4'
     preview.write_bytes(b'cached')
     extra=root / f'{pid}-subtitles.ass'

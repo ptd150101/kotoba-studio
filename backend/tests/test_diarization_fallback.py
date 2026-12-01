@@ -1,24 +1,15 @@
+import pytest
 import sys
 from types import SimpleNamespace
 
-import pytest
-
-from app import worker_local
+from app import worker_local, providers
 
 
-def test_auto_diarization_marks_review_when_nemotron_is_incompatible(monkeypatch):
-    class MissingProcessor:
-        @staticmethod
-        def from_pretrained(_model):
-            raise OSError('model architecture is not supported')
-
+def test_auto_diarization_marks_review_when_nemotron_is_not_installed(monkeypatch):
     monkeypatch.setitem(sys.modules, 'torch', SimpleNamespace())
-    monkeypatch.setitem(sys.modules, 'transformers', SimpleNamespace(
-        AutoProcessor=MissingProcessor,
-        AutoModelForAudioFrameClassification=object,
-    ))
-    monkeypatch.delenv('HF_TOKEN', raising=False)
+    monkeypatch.setattr(providers, 'nemotron_runtime_ready', lambda _root: False)
+    monkeypatch.setattr(worker_local, 'get_token', lambda: None)
 
     assert worker_local.diarize('unused.wav', 'auto', []) == ([], True)
-    with pytest.raises(RuntimeError, match='newer Transformers'):
+    with pytest.raises(RuntimeError, match='not installed'):
         worker_local.diarize('unused.wav', 'nemotron', [])
