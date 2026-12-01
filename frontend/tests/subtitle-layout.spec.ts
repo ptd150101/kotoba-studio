@@ -46,7 +46,7 @@ test('selected dialogue does not remain on video during silence',async({page})=>
  await page.getByRole('button',{name:'Thêm câu'}).last().click();
  await page.getByRole('textbox',{name:'Tiếng Nhật (Kanji[ふりがな])'}).fill('今日[きょう]です。');
  await page.getByRole('spinbutton',{name:'Kết thúc (giây)'}).fill('0.5');
- await page.getByRole('button',{name:'Lưu câu'}).click();
+ await page.getByRole('dialog').getByRole('button',{name:'Lưu câu'}).click();
  await page.locator('.segment-content').first().click();
  await expect(page.locator('.jp-overlay')).toContainText('今日');
  await page.getByRole('slider',{name:'Seek video'}).focus();
