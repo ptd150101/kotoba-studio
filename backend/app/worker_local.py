@@ -456,7 +456,12 @@ def run(request):
             words=[{'text':w.text,'start_time':w.start_time,'end_time':w.end_time} for w in aligned]
             timing=map_tokens(japanese,words,start,end)
             original_timing=timing
-            if start < previous_end:
+            same_speaker = not show_speaker
+            if show_speaker and previous_timing and timing:
+                earlier = speaker_for(turns,previous_timing[-1]['start'],previous_timing[-1]['end'])
+                later = speaker_for(turns,timing[0]['start'],timing[0]['end'])
+                same_speaker = bool(earlier and earlier == later)
+            if start < previous_end and same_speaker:
                 japanese,timing=trim_duplicate_prefix(previous_timing,japanese,timing)
             previous_timing,previous_end=original_timing,end
             parts=split_aligned(japanese,start,end,timing) if japanese else []
