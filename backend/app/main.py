@@ -559,11 +559,15 @@ def realign_segment(pid: str, sid: str):
         if result.returncode:
             raise HTTPException(502,'Alignment failed: '+result.stderr[-300:])
         timing=json.loads(result.stdout)['timing']
-        if not timing or any(not isinstance(t.get('start'),(int,float)) or not isinstance(t.get('end'),(int,float))
-                             or t['start'] < segment['start']-.1 or t['end'] > segment['end']+.1 or t['end'] <= t['start'] for t in timing):
+        from .timing import map_tokens, timing_quality
+        if timing and any('char_start' not in t for t in timing):
+            timing=map_tokens(segment['japanese'],[{'text':t['text'],'start_time':t['start']-segment['start'],
+                'end_time':t['end']-segment['start']} for t in timing],segment['start'],segment['end'])
+        status=timing_quality(segment['japanese'],segment['start'],segment['end'],timing)
+        if status == 'failed':
             raise HTTPException(502,'Aligner returned invalid word timestamps')
         with database() as db:
-            db.execute("UPDATE segments SET timing=?,alignment_status='aligned' WHERE project_id=? AND id=?",(json.dumps(timing),pid,sid))
+            db.execute('UPDATE segments SET timing=?,alignment_status=? WHERE project_id=? AND id=?',(json.dumps(timing),status,pid,sid))
         return get_segment(pid,sid)
     except (ValueError,KeyError,json.JSONDecodeError) as exc:
         raise HTTPException(502,'Aligner returned invalid data') from exc
@@ -673,13 +677,17 @@ def _process_job_inner(job_id: str, pid: str, request: PipelineRequest, worker: 
         job_update(job_id,'running','saving',90)
         response = json.loads(output)
         validated = [SegmentInput.model_validate(s) for s in response['segments']]
+        from .timing import timing_quality
         for segment in validated:
             if segment.end <= segment.start or (project['duration'] and segment.end > project['duration'] + .1):
                 raise HTTPException(502, 'AI worker returned out-of-range timestamps')
             # Route malformed ruby and missing translation to review, without dropping the line.
             malformed = segment.japanese.count('[') != segment.japanese.count(']') or bool(re.search(r'\[\s*\]', segment.japanese))
             missing_translation = request.translation != 'none' and not segment.vietnamese.strip()
-            incomplete_timing = not segment.timing or any('start' not in token or 'end' not in token for token in segment.timing)
+            quality=timing_quality(segment.japanese,segment.start,segment.end,segment.timing)
+            if segment.alignment_status not in ('legacy','stale'):
+                segment.alignment_status=quality
+            incomplete_timing = quality != 'aligned'
             segment.flagged = segment.flagged or malformed or missing_translation or incomplete_timing
         with database() as db:
             if job_id in CANCELLED:
