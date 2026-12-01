@@ -415,25 +415,67 @@ def video(pid: str):
     project = project_or_404(pid)
     return FileResponse(project['video_path'], media_type='video/mp4')
 
+PREVIEW_LOCK = threading.Lock()
+POSTER_LOCK = threading.Lock()
+
+@app.get('/api/projects/{pid}/poster')
+def video_poster(pid: str):
+    project = project_or_404(pid)
+    poster = ROOT / f'{pid}-poster.jpg'
+    with POSTER_LOCK:
+        if not poster.exists():
+            temporary = ROOT / f'{pid}-poster.partial.jpg'
+            try:
+                result = subprocess.run(['ffmpeg','-y','-v','error','-i',project['video_path'],
+                     '-map','0:v:0','-frames:v','1','-vf','scale=960:-2',str(temporary)],
+                     capture_output=True,text=True,timeout=30)
+                if result.returncode or not temporary.exists():
+                    raise HTTPException(422,'Cannot create video thumbnail')
+                project_or_404(pid)
+                os.replace(temporary,poster)
+            finally:
+                temporary.unlink(missing_ok=True)
+    return FileResponse(poster,media_type='image/jpeg')
+
+def browser_ready_video(project):
+    path = Path(project['video_path'])
+    audio_streams = json.loads(project['audio_streams'])
+    if path.suffix.lower() not in ('.mp4','.m4v') or len(audio_streams)!=1 or project['channel']!='mix':
+        return False
+    probe = subprocess.run(['ffprobe','-v','error','-show_entries','stream=index,codec_type,codec_name',
+                            '-of','json',str(path)],capture_output=True,text=True,timeout=15)
+    if probe.returncode:
+        return False
+    streams=json.loads(probe.stdout).get('streams',[])
+    video=next((s for s in streams if s.get('codec_type')=='video'),{})
+    audio=next((s for s in streams if s.get('index')==project['audio_stream']),{})
+    return video.get('codec_name')=='h264' and audio.get('codec_name')=='aac'
+
 @app.get('/api/projects/{pid}/preview')
 def preview_video(pid: str):
     project = project_or_404(pid)
+    if browser_ready_video(project):
+        return FileResponse(project['video_path'],media_type='video/mp4')
     output = ROOT / f"{pid}-{project['audio_stream']}-{project['channel']}-preview.mp4"
-    if not output.exists():
-        cmd = ['ffmpeg','-y','-v','error','-i',project['video_path'],
-               '-map','0:v:0','-map',f"0:{project['audio_stream']}",
-               '-c:v','libx264','-preset','veryfast','-c:a','aac','-ac','1']
-        if project['channel'] != 'mix':
-            cmd += ['-af', f"pan=mono|c0=c{'0' if project['channel']=='left' else '1'}"]
-        cmd += ['-movflags','+faststart',str(output)]
-        try:
-            done = subprocess.run(cmd,capture_output=True,text=True,timeout=3600,cwd=ROOT)
-        except subprocess.TimeoutExpired:
-            output.unlink(missing_ok=True)
-            raise HTTPException(504,'Video preview timed out')
-        if done.returncode:
-            output.unlink(missing_ok=True)
-            raise HTTPException(422,'Cannot preview this video: '+done.stderr[-300:])
+    with PREVIEW_LOCK:
+        if not output.exists():
+            temporary = ROOT / f"{pid}-{project['audio_stream']}-{project['channel']}-preview.partial.mp4"
+            cmd = ['ffmpeg','-y','-v','error','-i',project['video_path'],
+                   '-map','0:v:0','-map',f"0:{project['audio_stream']}",
+                   '-c:v','libx264','-preset','veryfast','-c:a','aac','-ac','1']
+            if project['channel'] != 'mix':
+                cmd += ['-af', f"pan=mono|c0=c{'0' if project['channel']=='left' else '1'}"]
+            cmd += ['-movflags','+faststart',str(temporary)]
+            try:
+                done = subprocess.run(cmd,capture_output=True,text=True,timeout=3600,cwd=ROOT)
+                if done.returncode:
+                    raise HTTPException(422,'Cannot preview this video: '+done.stderr[-300:])
+                project_or_404(pid)
+                os.replace(temporary,output)
+            except subprocess.TimeoutExpired:
+                raise HTTPException(504,'Video preview timed out')
+            finally:
+                temporary.unlink(missing_ok=True)
     return FileResponse(output,media_type='video/mp4')
 
 @app.post('/api/projects/{pid}/segments', status_code=201)
