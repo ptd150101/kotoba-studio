@@ -67,8 +67,9 @@ def map_tokens(ruby: str, raw: list[dict], offset: float, audio_end: float) -> l
 def split_aligned(ruby: str, start: float, end: float, tokens: list[dict], max_chars: int = 30) -> list[dict]:
     clean, ends = plain_with_offsets(ruby)
     valid = [t for t in tokens if t.get('status') in ('aligned','partial') and 'char_end' in t]
-    if not valid or any(t.get('status') == 'unaligned' for t in tokens):
+    if not valid:
         return [{'japanese':ruby,'start':start,'end':end,'timing':tokens,'flagged':True}]
+    has_unaligned = any(t.get('status') == 'unaligned' for t in tokens)
     # A cue boundary must be after an aligned word and must not bisect a Ruby span.
     cuts = []
     group_start = 0
@@ -98,10 +99,18 @@ def split_aligned(ruby: str, start: float, end: float, tokens: list[dict], max_c
         cue_end = min(end, group[-1]['end'] + .12)
         if index+1<len(groups):
             cue_end = min(cue_end, groups[index+1][0]['start'])
+        subset.extend(t for t in tokens if t.get('status') == 'unaligned' and
+                      cue_start <= t['start'] < cue_end)
+        subset.sort(key=lambda t:t['start'])
         output.append({'japanese':ruby[ruby_start:ruby_end], 'start':round(cue_start,3),
                        'end':round(max(cue_start+.01,cue_end),3), 'timing':subset,
-                       'flagged':any(t.get('status')!='aligned' for t in subset)})
+                       'flagged':has_unaligned or any(t.get('status')!='aligned' for t in subset)})
         ruby_start=ruby_end
+    for token in (t for t in tokens if t.get('status') == 'unaligned'):
+        if not any(token in cue['timing'] for cue in output):
+            nearest=min(output,key=lambda cue:abs((cue['start']+cue['end'])/2-token['start']))
+            nearest['timing'].append(token)
+            nearest['timing'].sort(key=lambda t:t['start'])
     return output
 
 

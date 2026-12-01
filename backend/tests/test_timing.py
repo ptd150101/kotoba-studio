@@ -42,6 +42,14 @@ def test_partial_mapping_keeps_other_tokens():
     assert tokens[0]['status']=='aligned'
     assert tokens[1]['status']=='unaligned'
     assert tokens[2]['status']=='aligned'
+    source='今日[きょう]は日本語[にほんご]を勉強[べんきょう]します。'
+    raw=[{'text':text,'start_time':i*.5,'end_time':(i+1)*.5} for i,text in
+         enumerate(('今日','未確認','日本語','を','勉強','します'))]
+    parts=split_aligned(source,0,5,map_tokens(source,raw,0,5),max_chars=5)
+    assert len(parts)==2
+    assert ''.join(p['japanese'] for p in parts)==source
+    assert sum(t['status']=='unaligned' for p in parts for t in p['timing'])==1
+    assert all(p['flagged'] for p in parts)
 
 def test_ass_uses_offsets_and_ruby_timing_when_available():
     from app.main import make_ass
