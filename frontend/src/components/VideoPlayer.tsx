@@ -21,8 +21,8 @@ export function VideoPlayer({src,poster,duration,active,currentTime,onTime,seekT
    token.classList.toggle('completed',now>=end);
    token.classList.toggle('upcoming',now<start);
   })};
-  const next=()=>{if(stopped)return;paint();if('requestVideoFrameCallback' in el){frame=el.requestVideoFrameCallback(next)}else{raf=requestAnimationFrame(next)}};
-  const refresh=()=>paint();
+  const next=()=>{if(stopped)return;paint();if(!el.paused)onTime(el.currentTime);if('requestVideoFrameCallback' in el){frame=el.requestVideoFrameCallback(next)}else{raf=requestAnimationFrame(next)}};
+  const refresh=()=>{paint();onTime(el.currentTime)};
   el.addEventListener('seeked',refresh);el.addEventListener('pause',refresh);
   next();
   return()=>{stopped=true;if(frame&&'cancelVideoFrameCallback' in el)el.cancelVideoFrameCallback(frame);cancelAnimationFrame(raf);el.removeEventListener('seeked',refresh);el.removeEventListener('pause',refresh)};

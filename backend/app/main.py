@@ -538,6 +538,15 @@ def update_segment(pid: str, sid: str, segment: SegmentInput):
 
 @app.post('/api/projects/{pid}/segments/{sid}/realign')
 def realign_segment(pid: str, sid: str):
+    if not PROCESS_SLOT.acquire(blocking=False):
+        raise HTTPException(409, 'GPU is busy; retry after processing completes')
+    try:
+        return _realign_segment(pid, sid)
+    finally:
+        PROCESS_SLOT.release()
+
+
+def _realign_segment(pid: str, sid: str):
     project=project_or_404(pid)
     segment=get_segment(pid,sid)
     worker=os.environ.get('KOTOBA_WORKER')
@@ -560,16 +569,22 @@ def realign_segment(pid: str, sid: str):
             raise HTTPException(502,'Alignment failed: '+result.stderr[-300:])
         timing=json.loads(result.stdout)['timing']
         from .timing import map_tokens, timing_quality
-        if timing and any('char_start' not in t for t in timing):
+        if timing and any('char_start' not in t and 'status' not in t for t in timing):
             timing=map_tokens(segment['japanese'],[{'text':t['text'],'start_time':t['start']-segment['start'],
                 'end_time':t['end']-segment['start']} for t in timing],segment['start'],segment['end'])
         status=timing_quality(segment['japanese'],segment['start'],segment['end'],timing)
         if status == 'failed':
             raise HTTPException(502,'Aligner returned invalid word timestamps')
         with database() as db:
-            db.execute('UPDATE segments SET timing=?,alignment_status=? WHERE project_id=? AND id=?',(json.dumps(timing),status,pid,sid))
+            changed = db.execute("""UPDATE segments SET timing=?,alignment_status=?,flagged=CASE WHEN ?='partial' THEN 1 ELSE flagged END
+                WHERE project_id=? AND id=? AND japanese=? AND start=? AND end=?
+                AND EXISTS (SELECT 1 FROM projects WHERE id=? AND audio_stream=? AND channel=?)""",
+                (json.dumps(timing),status,status,pid,sid,segment['japanese'],segment['start'],segment['end'],
+                 pid,project['audio_stream'],project['channel']))
+            if changed.rowcount != 1:
+                raise HTTPException(409, 'Subtitle or audio changed during alignment')
         return get_segment(pid,sid)
-    except (ValueError,KeyError,json.JSONDecodeError) as exc:
+    except (TypeError,ValueError,KeyError,json.JSONDecodeError) as exc:
         raise HTTPException(502,'Aligner returned invalid data') from exc
     except subprocess.TimeoutExpired as exc:
         raise HTTPException(504,'Alignment timed out') from exc
@@ -767,10 +782,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         start,end=ass_time(s['start']),ass_time(s['end'])
         japanese = ass_escape(plain(s['japanese']))
         # Karaoke syllable timing in ASS is applied when aligned tokens are available.
-        timing=s['timing']
+        from .timing import renderable_timing
+        timing=renderable_timing(s['japanese'],s['start'],s['end'],s['timing'],s.get('alignment_status','legacy'))
         aligned=[t for t in timing if t.get('status') in ('aligned','partial') and
                  isinstance(t.get('char_start'),int) and isinstance(t.get('char_end'),int)]
-        if aligned and s.get('alignment_status') not in ('stale','legacy'):
+        if aligned:
             pieces=[];cursor=s['start'];position=0;clean=plain(s['japanese'])
             for token in aligned:
                 a,b=token['char_start'],token['char_end']
@@ -785,7 +801,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         for style, content in [('Japanese',japanese),('Vietnamese',ass_escape(s['vietnamese']))]:
             if content.strip():
                 lines.append(f'Dialogue: 0,{start},{end},{style},,0,0,0,,{content}\n')
-        lines.extend(ass_ruby_events(s,start,end))
+        lines.extend(ass_ruby_events({**s,'timing':timing,'alignment_status':'aligned' if timing else 'failed'},start,end))
     return ''.join(lines)
 
 def anki_rows(pid, segments, with_audio=False):

@@ -5,7 +5,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrig
 import { VideoPlayer } from './components/VideoPlayer';
 import { PerformanceReport } from './components/PerformanceReport';
 import { subtitlePages } from './subtitle-layout';
-import { withLegacyOffsets } from './karaoke-timing';
+import { renderableTiming } from './karaoke-timing';
 import { ProviderSettings, type PipelineSettings } from './components/ProviderSettings';
 import { Theme as AstryxTheme } from '@astryxdesign/core/theme';
 import { Button as AstryxButton } from '@astryxdesign/core/Button';
@@ -44,9 +44,9 @@ const demo:Project = {id:'sample',name:'Một ngày ở Tokyo',duration:43,audio
 ]};
 function rubyText(source:string){const chunks=source.split(/([々〆〇ヶ一-龯]+\[[^\[\]]+\])/g).filter(Boolean);return chunks.map((s,i)=>{const m=s.match(/^([々〆〇ヶ一-龯]+)\[([^\[\]]+)\]$/);return m?<ruby key={i}>{m[1]}<rt>{m[2]}</rt></ruby>:<React.Fragment key={i}>{s}</React.Fragment>})}
 function alignedText(s:Segment,currentTime:number){
- const timing=withLegacyOffsets(s.japanese,s.timing||[]);
+ const timing=renderableTiming(s.japanese,s.start,s.end,s.timing||[],s.alignment_status);
  const pages=subtitlePages(s.japanese,window.innerWidth<600?13:21);
- const valid=s.alignment_status!=='stale' && timing.some(token=>token.status==='aligned'||token.status==='partial'||token.char_start!==undefined);
+ const valid=timing.length>0;
  const activeToken=valid?timing.find(t=>t.status!=='unaligned'&&currentTime>=t.start&&currentTime<t.end):undefined;
  const pastToken=valid?[...timing].reverse().find(t=>t.status!=='unaligned'&&currentTime>=t.end):undefined;
  const position=activeToken?.char_start??pastToken?.char_end??0;

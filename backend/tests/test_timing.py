@@ -80,3 +80,12 @@ def test_ass_uses_offsets_and_ruby_timing_when_available():
                    'timing':tokens,'alignment_status':'aligned'}])
     assert ass.count('\\k')>=4
     assert 'きょう' in ass and '晴' in ass
+
+
+def test_renderable_timing_rejects_failed_and_mismatched_text():
+    from app.timing import renderable_timing
+    tokens = map_tokens('今日', [{'text':'今日','start_time':0,'end_time':.5}],0,1)
+    assert timing_quality('今日',0,1,[{**tokens[0],'text':'学校'}]) == 'failed'
+    assert renderable_timing('今日',0,1,tokens,'failed') == []
+    assert renderable_timing('今日',0,1,tokens,'aligned') == tokens
+    assert timing_quality('「今日」',0,1,map_tokens('「今日」',[{'text':'今日','start_time':0,'end_time':.5}],0,1)) == 'aligned'
