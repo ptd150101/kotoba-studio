@@ -4,6 +4,8 @@ import csv
 import io
 import json
 import os
+import signal
+import wave
 import re
 import shutil
 import sqlite3
@@ -94,6 +96,23 @@ def record_metric(job_id, stage, duration_ms, **metadata):
         db.execute('INSERT OR REPLACE INTO job_metrics(job_id,stage,duration_ms,metadata) VALUES(?,?,?,?)',
                    (job_id,stage,round(duration_ms,2),json.dumps(metadata)))
 
+def terminate_tree(process):
+    # Windows .cmd launchers and Nemotron create child processes.
+    if os.name == 'nt':
+        try:
+            subprocess.run(['taskkill','/PID',str(process.pid),'/T','/F'],
+                           capture_output=True,timeout=10,check=False)
+        except (OSError,subprocess.TimeoutExpired):
+            pass
+        if process.poll() is None:
+            process.kill()
+    else:
+        try:
+            os.killpg(process.pid,signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
 def run_worker_step(job_id, worker, payload, env, timeout=7200):
     """Drain worker stderr while it runs; stdout remains a single JSON response."""
     errors = deque(maxlen=30)
@@ -102,7 +121,8 @@ def run_worker_step(job_id, worker, payload, env, timeout=7200):
             if job_id in CANCELLED:
                 raise InterruptedError('Cancelled')
             process = subprocess.Popen([worker], stdin=subprocess.PIPE, stdout=output, stderr=subprocess.PIPE,
-                                       text=True, encoding='utf-8', errors='replace', env=env)
+                                       text=True, encoding='utf-8', errors='replace', env=env,
+                                       start_new_session=os.name!='nt')
             RUNNING[job_id] = process
 
         def read_stderr():
@@ -115,7 +135,9 @@ def run_worker_step(job_id, worker, payload, env, timeout=7200):
                         stage = event['stage']
                         if stage not in {'startup','vad','diarization','ruby-model','asr','aligner-model','alignment','translation'}:
                             continue
-                        if job_id not in CANCELLED:
+                        with JOB_LOCK:
+                            if job_id in CANCELLED:
+                                continue
                             job_update(job_id,'running',stage,max(20,min(89,int(event['progress']))),
                                        detail=str(event.get('detail',''))[:160],
                                        completed=max(0,int(event.get('completed',0))),
@@ -147,7 +169,7 @@ def run_worker_step(job_id, worker, payload, env, timeout=7200):
             output.seek(0)
             return output.read()
         except subprocess.TimeoutExpired as exc:
-            process.kill(); process.wait(); reader.join(timeout=5)
+            terminate_tree(process); process.wait(); reader.join(timeout=5)
             raise RuntimeError('AI worker timed out') from exc
         except BrokenPipeError as exc:
             process.wait(); reader.join(timeout=5)
@@ -164,7 +186,8 @@ def run_step(job_id, cmd, *, timeout, input_text=None, env=None):
             raise InterruptedError('Cancelled')
         process = subprocess.Popen(cmd, stdin=subprocess.PIPE if input_text is not None else None,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                   encoding='utf-8', errors='replace', env=env)
+                                   encoding='utf-8', errors='replace', env=env,
+                                   start_new_session=os.name!='nt')
         RUNNING[job_id] = process
     try:
         output, errors = process.communicate(input=input_text, timeout=timeout)
@@ -174,7 +197,7 @@ def run_step(job_id, cmd, *, timeout, input_text=None, env=None):
             raise RuntimeError((errors or 'Process failed')[-500:])
         return output
     except subprocess.TimeoutExpired as exc:
-        process.kill(); process.communicate()
+        terminate_tree(process); process.communicate()
         raise RuntimeError('Processing timed out') from exc
     finally:
         with JOB_LOCK:
@@ -397,6 +420,7 @@ def delete_project(pid: str):
             if active:
                 raise HTTPException(409, 'Wait for processing to finish before deleting this lesson')
             db.execute('DELETE FROM segments WHERE project_id=?', (pid,))
+            db.execute('DELETE FROM job_metrics WHERE job_id IN (SELECT id FROM processing_jobs WHERE project_id=?)',(pid,))
             db.execute('DELETE FROM processing_jobs WHERE project_id=?', (pid,))
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='subtitle_backups'").fetchone():
                 db.execute('DELETE FROM subtitle_backups WHERE project_id=?', (pid,))
@@ -421,6 +445,12 @@ def get_project(pid: str):
         segments = db.execute('SELECT * FROM segments WHERE project_id=? ORDER BY start,id', (pid,)).fetchall()
     return {**serialize_project(row), 'segments': [serialize_segment(s) for s in segments]}
 
+def require_idle_project(db,pid):
+    db.execute('BEGIN IMMEDIATE')
+    if db.execute("SELECT 1 FROM processing_jobs WHERE project_id=? AND state IN ('queued','running','cancelling')",(pid,)).fetchone():
+        raise HTTPException(409,'Wait for processing to finish before changing this lesson')
+
+
 @app.patch('/api/projects/{pid}/audio')
 def choose_audio(pid: str, selection: Selection):
     project = project_or_404(pid)
@@ -430,6 +460,7 @@ def choose_audio(pid: str, selection: Selection):
     if selection.channel not in ('left','right','mix') or (selection.channel != 'mix' and stream['channels'] < 2):
         raise HTTPException(422, 'Invalid channel for this track')
     with database() as db:
+        require_idle_project(db,pid)
         db.execute('UPDATE projects SET audio_stream=?,channel=? WHERE id=?', (selection.audio_stream, selection.channel, pid))
         if selection.audio_stream != project['audio_stream'] or selection.channel != project['channel']:
             db.execute("UPDATE segments SET timing='[]',alignment_status='stale',flagged=1 WHERE project_id=?",(pid,))
@@ -520,7 +551,12 @@ def add_segment(pid: str, segment: SegmentInput):
     if segment.end <= segment.start or (project_or_404(pid)['duration'] and segment.end > project_or_404(pid)['duration'] + .1):
         raise HTTPException(422, 'Line must fit within the video duration')
     sid = str(uuid.uuid4())
+    try:
+        json.dumps(segment.timing,allow_nan=False)
+    except ValueError as exc:
+        raise HTTPException(422,'Timing must contain finite values') from exc
     with database() as db:
+        require_idle_project(db,pid)
         db.execute('INSERT INTO segments(id,project_id,start,end,japanese,vietnamese,speaker,timing,flagged) VALUES(?,?,?,?,?,?,?,?,?)',
             (sid,pid,segment.start,segment.end,segment.japanese,segment.vietnamese,segment.speaker,json.dumps(segment.timing),int(segment.flagged)))
     return get_segment(pid,sid)
@@ -543,6 +579,7 @@ def update_segment(pid: str, sid: str, segment: SegmentInput):
     timing = [] if changed else old['timing']
     status = 'stale' if changed else old['alignment_status']
     with database() as db:
+        require_idle_project(db,pid)
         db.execute('UPDATE segments SET start=?,end=?,japanese=?,vietnamese=?,speaker=?,timing=?,alignment_status=?,flagged=? WHERE project_id=? AND id=?',
             (segment.start,segment.end,segment.japanese,segment.vietnamese,segment.speaker,json.dumps(timing),status,int(segment.flagged or changed),pid,sid))
     return get_segment(pid,sid)
@@ -550,8 +587,15 @@ def update_segment(pid: str, sid: str, segment: SegmentInput):
 def cached_audio(project, job_id=None):
     pid=project['id']
     audio=ROOT / f"{pid}-{project['audio_stream']}-{project['channel']}-audio.wav"
-    if audio.exists() and audio.stat().st_size > 44:
-        return audio, True
+    if audio.exists() and audio.stat().st_mtime_ns>=Path(project['video_path']).stat().st_mtime_ns:
+        try:
+            with wave.open(str(audio),'rb') as cached:
+                if (cached.getframerate(),cached.getnchannels(),cached.getsampwidth())==(16000,1,2) and cached.getnframes()>0:
+                    cached.setpos(cached.getnframes()-1)
+                    if len(cached.readframes(1))==2:
+                        return audio, True
+        except (OSError,EOFError,wave.Error):
+            pass
     temporary=audio.with_name(audio.stem+'-partial.wav')
     cmd=['ffmpeg','-y','-v','error','-i',project['video_path'],'-map',f"0:{project['audio_stream']}"]
     if project['channel'] != 'mix':
@@ -591,11 +635,18 @@ def _realign_segment(pid: str, sid: str):
         audio,_=cached_audio(project)
         payload={'action':'align','audio':str(audio),'start':segment['start'],'end':segment['end'],
                  'japanese':segment['japanese'],'settings':{}}
-        result=subprocess.run([worker],input=json.dumps(payload),capture_output=True,text=True,
-                              encoding='utf-8',errors='replace',timeout=600,env={**os.environ,'PYTHONIOENCODING':'utf-8'})
+        result=subprocess.Popen([worker],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,
+                                encoding='utf-8',errors='replace',env={**os.environ,'PYTHONIOENCODING':'utf-8'},
+                                start_new_session=os.name!='nt')
+        try:
+            stdout,stderr=result.communicate(input=json.dumps(payload),timeout=600)
+        except subprocess.TimeoutExpired:
+            terminate_tree(result)
+            result.communicate()
+            raise
         if result.returncode:
-            raise HTTPException(502,'Alignment failed: '+result.stderr[-300:])
-        timing=json.loads(result.stdout)['timing']
+            raise HTTPException(502,'Alignment failed: '+stderr[-300:])
+        timing=json.loads(stdout)['timing']
         from .timing import map_tokens, timing_quality
         if timing and any('char_start' not in t and 'status' not in t for t in timing):
             timing=map_tokens(segment['japanese'],[{'text':t['text'],'start_time':t['start']-segment['start'],
@@ -621,6 +672,7 @@ def _realign_segment(pid: str, sid: str):
 def delete_segment(pid: str, sid: str):
     get_segment(pid,sid)
     with database() as db:
+        require_idle_project(db,pid)
         db.execute('DELETE FROM segments WHERE project_id=? AND id=?',(pid,sid))
     return Response(status_code=204)
 
@@ -634,6 +686,7 @@ def process(pid: str, request: PipelineRequest):
         raise HTTPException(503, 'AI worker is not configured. Add transcript segments manually or configure KOTOBA_WORKER.')
     with JOB_LOCK:
         with database() as db:
+            db.execute('BEGIN IMMEDIATE')
             existing = db.execute("SELECT id FROM processing_jobs WHERE project_id=? AND state IN ('queued','running','cancelling')", (pid,)).fetchone()
             if existing:
                 raise HTTPException(409, 'This video is already processing')
@@ -670,14 +723,14 @@ def processing_metrics(pid: str, job_id: str):
 
 @app.post('/api/projects/{pid}/jobs/{job_id}/cancel')
 def cancel_job(pid: str, job_id: str):
-    row = processing_status(pid, job_id)
-    if row['state'] not in ('queued','running','cancelling'):
-        raise HTTPException(409, 'Job is already finished')
     with JOB_LOCK:
+        row = processing_status(pid, job_id)
+        if row['state'] not in ('queued','running','cancelling') or row['step']=='saving':
+            raise HTTPException(409, 'Job is already finished or committing results')
         CANCELLED.add(job_id)
         process = RUNNING.get(job_id)
         if process:
-            process.kill()
+            terminate_tree(process)
         job_update(job_id,'cancelling',row['step'],row['progress'])
     return job_row(job_id)
 
@@ -772,7 +825,10 @@ def _process_job_inner(job_id: str, pid: str, request: PipelineRequest, worker: 
         output = run_worker_step(job_id,worker,{'audio': str(audio), 'settings': request.model_dump()},
             env={**os.environ, **({'HF_TOKEN': get_token()} if get_token() else {}), 'PYTHONIOENCODING': 'utf-8'})
         record_metric(job_id,'worker_total',(time.perf_counter()-worker_started)*1000)
-        job_update(job_id,'running','saving',90)
+        with JOB_LOCK:
+            if job_id in CANCELLED:
+                raise InterruptedError('Cancelled')
+            job_update(job_id,'running','saving',90)
         saving_started=time.perf_counter()
         response = json.loads(output)
         validated = [SegmentInput.model_validate(s) for s in response['segments']]
@@ -787,6 +843,8 @@ def _process_job_inner(job_id: str, pid: str, request: PipelineRequest, worker: 
             if segment.alignment_status not in ('legacy','stale'):
                 segment.alignment_status=quality
             incomplete_timing = quality != 'aligned'
+            if quality=='failed' and segment.alignment_status not in ('legacy','stale'):
+                segment.timing=[]
             segment.flagged = segment.flagged or malformed or missing_translation or incomplete_timing
         with database() as db:
             if job_id in CANCELLED:
@@ -799,7 +857,10 @@ def _process_job_inner(job_id: str, pid: str, request: PipelineRequest, worker: 
                 db.execute('INSERT INTO segments(id,project_id,start,end,japanese,vietnamese,speaker,timing,flagged,alignment_status) VALUES(?,?,?,?,?,?,?,?,?,?)',
                   (str(uuid.uuid4()),pid,s.start,s.end,s.japanese,s.vietnamese,s.speaker,json.dumps(s.timing),int(s.flagged),s.alignment_status))
             db.execute("UPDATE projects SET status='complete' WHERE id=?",(pid,))
-        audio.with_suffix('.checkpoint.json').unlink(missing_ok=True)
+        try:
+            audio.with_suffix('.checkpoint.json').unlink(missing_ok=True)
+        except OSError:
+            pass  # Results are already committed; cleanup must not report a failed job.
         record_metric(job_id,'saving',(time.perf_counter()-saving_started)*1000)
         record_metric(job_id,'job_total',(time.perf_counter()-job_started)*1000)
     except (KeyError, ValueError, json.JSONDecodeError) as exc:
@@ -896,13 +957,17 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 def anki_rows(pid, segments, with_audio=False):
     rows=[]
     for s in segments:
+        from .timing import renderable_timing
+        timing=renderable_timing(s['japanese'],s['start'],s['end'],s['timing'],s.get('alignment_status','legacy'))
         words=list(re.finditer(r'([々〆〇ヶ一-龯]+)\[([^\[\]]+)\]',s['japanese']))
         for match in words or [None]:
             word=match.group(1) if match else plain(s['japanese'])
             reading=match.group(2) if match else ''
-            token=next((t for t in s['timing'] if t.get('text')==word),None)
-            start=token.get('start',s['start']) if token else s['start']
-            end=token.get('end',s['end']) if token else s['end']
+            left=len(plain(s['japanese'][:match.start()])) if match else 0
+            right=left+len(word)
+            tokens=[t for t in timing if t.get('status') in ('aligned','partial') and t['char_start']<right and t['char_end']>left]
+            start=max(s['start'],min((t['start'] for t in tokens),default=s['start']))
+            end=min(s['end'],max((t['end'] for t in tokens),default=s['end']))
             filename=f'kotoba-{pid}-{len(rows)+1:05}.mp3'
             rows.append([word,reading,plain(s['japanese']),s['vietnamese'],start,end,
                          f'/api/projects/{pid}/video#t={start}',f'[sound:{filename}]' if with_audio else ''])

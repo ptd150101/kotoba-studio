@@ -55,7 +55,9 @@ def map_tokens(ruby: str, raw: list[dict], offset: float, audio_end: float) -> l
                 status = 'partial'
         start = round(offset + float(token['start_time']), 3)
         end = round(offset + float(token['end_time']), 3)
-        if begin < 0 or end <= start or start < offset - .1 or end > audio_end + .1:
+        if not math.isfinite(start) or not math.isfinite(end) or end <= start or start < offset - .1 or end > audio_end + .1:
+            continue
+        if begin < 0:
             result.append({'text':token_text,'start':start,'end':end,'status':'unaligned'})
             continue
         cursor = begin + len(target)
@@ -144,7 +146,7 @@ def split_aligned(ruby: str, start: float, end: float, tokens: list[dict], max_c
         if index+1<len(groups):
             cue_end = min(cue_end, groups[index+1][0]['start'])
         subset.extend(t for t in tokens if t.get('status') == 'unaligned' and
-                      cue_start <= t['start'] < cue_end)
+                      cue_start <= t['start'] < cue_end and t['end']<=cue_end+.1)
         subset.sort(key=lambda t:t['start'])
         output.append({'japanese':ruby[ruby_start:ruby_end], 'start':round(cue_start,3),
                        'end':round(max(cue_start+.01,cue_end),3), 'timing':subset,
@@ -154,8 +156,9 @@ def split_aligned(ruby: str, start: float, end: float, tokens: list[dict], max_c
     for token in (t for t in tokens if t.get('status') == 'unaligned'):
         if not any(token in cue['timing'] for cue in output):
             nearest=min(output,key=lambda cue:abs((cue['start']+cue['end'])/2-token['start']))
-            nearest['timing'].append(token)
-            nearest['timing'].sort(key=lambda t:t['start'])
+            if token['start']>=nearest['start']-.1 and token['end']<=nearest['end']+.1:
+                nearest['timing'].append(token)
+                nearest['timing'].sort(key=lambda t:t['start'])
     return output
 
 
