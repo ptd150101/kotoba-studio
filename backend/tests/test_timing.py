@@ -88,6 +88,18 @@ def test_ass_uses_offsets_and_ruby_timing_when_available():
     assert 'きょう' in ass and '晴' in ass
 
 
+def test_ass_groups_untimed_particle_and_punctuation_with_neighboring_word():
+    from app.main import make_ass
+    text='「寿司[すし]を食[た]べます。'
+    tokens=map_tokens(text,[{'text':'寿司','start_time':.1,'end_time':.5},
+                            {'text':'食べます','start_time':.8,'end_time':1.4}],0,2)
+    ass=make_ass([{'start':0,'end':2,'japanese':text,'vietnamese':'Ăn sushi.',
+                   'timing':tokens,'alignment_status':'partial'}])
+    japanese=next(line for line in ass.splitlines() if ',Japanese,' in line)
+    assert r'{\k40}「寿司を' in japanese
+    assert r'{\k60}食べます。' in japanese
+
+
 def test_renderable_timing_rejects_failed_and_mismatched_text():
     from app.timing import renderable_timing
     tokens = map_tokens('今日', [{'text':'今日','start_time':0,'end_time':.5}],0,1)

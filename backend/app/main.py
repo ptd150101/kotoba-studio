@@ -941,10 +941,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             for token in aligned:
                 a,b=token['char_start'],token['char_end']
                 if a<position or b>len(clean) or b<=a:continue
-                pieces.append(ass_escape(clean[position:a]))
+                prefix=ass_escape(clean[position:a])
+                if position:pieces.append(prefix)
                 gap=max(0,round((token['start']-cursor)*100))
                 if gap:pieces.append('{\\k'+str(gap)+'}')
-                pieces.append('{\\k'+str(max(1,round((token['end']-token['start'])*100)))+'}'+ass_escape(clean[a:b]))
+                pieces.append('{\\k'+str(max(1,round((token['end']-token['start'])*100)))+'}'+(prefix if not position else '')+ass_escape(clean[a:b]))
                 position=b;cursor=token['end']
             pieces.append(ass_escape(clean[position:]))
             japanese=''.join(pieces)

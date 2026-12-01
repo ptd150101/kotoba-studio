@@ -30,3 +30,11 @@ export function renderableTiming(japanese:string,start:number,end:number,timing:
  return mapped.filter(t=>(t.status==='aligned'||t.status==='partial')&&
   plain.slice(t.char_start!,t.char_end!).normalize('NFKC').replace(/[\p{P}\s]/gu,'')===t.text.normalize('NFKC').replace(/[\p{P}\s]/gu,''));
 }
+
+/** Display-only grouping: untimed particles and punctuation follow the preceding word. */
+export function displayTimingForRange(timing:KaraokeTiming[],start:number,end:number):KaraokeTiming[]{
+ const overlapping=timing.filter(t=>t.char_start!==undefined&&t.char_end!==undefined&&t.char_start<end&&t.char_end>start);
+ if(overlapping.length)return overlapping;
+ const preceding=[...timing].reverse().find(t=>t.char_end!==undefined&&t.char_end<=start);
+ return preceding?[preceding]:timing.filter(t=>t.char_start!==undefined&&t.char_start>=end).slice(0,1);
+}

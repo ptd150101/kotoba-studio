@@ -5,7 +5,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrig
 import { VideoPlayer } from './components/VideoPlayer';
 import { PerformanceReport } from './components/PerformanceReport';
 import { subtitlePages } from './subtitle-layout';
-import { renderableTiming } from './karaoke-timing';
+import { displayTimingForRange, renderableTiming } from './karaoke-timing';
 import { ProviderSettings, type PipelineSettings } from './components/ProviderSettings';
 import { Theme as AstryxTheme } from '@astryxdesign/core/theme';
 import { Button as AstryxButton } from '@astryxdesign/core/Button';
@@ -65,7 +65,7 @@ function alignedText(s:Segment,currentTime:number){
    const match=atom.match(/^([々〆〇ヶ一-龯]+)\[([^\[\]]+)\]$/);
    const length=match?match[1].length:atom.length;
    const a=cursor,b=cursor+length;cursor=b;
-   const tokens=valid?timing.filter(t=>t.char_start!==undefined&&t.char_end!==undefined&&t.char_start<b&&t.char_end>a&&t.status!=='unaligned'):[];
+   const tokens=valid?displayTimingForRange(timing,a,b):[];
    const state=tokens.some(t=>currentTime>=t.start&&currentTime<t.end)?'active':tokens.length&&tokens.every(t=>currentTime>=t.end)?'completed':'upcoming';
    return <span className={`karaoke-token ${state}`} data-start={tokens.length?Math.min(...tokens.map(t=>t.start)):undefined} data-end={tokens.length?Math.max(...tokens.map(t=>t.end)):undefined} key={j}>{match?<ruby>{match[1]}<rt>{match[2]}</rt></ruby>:atom}</span>;
   })}</span>;
