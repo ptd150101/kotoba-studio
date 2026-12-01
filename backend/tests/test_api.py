@@ -236,3 +236,24 @@ def test_non_browser_video_generates_poster_and_atomic_preview(tmp_path):
     preview=client.get(f'/api/projects/{pid}/preview')
     assert preview.status_code==200 and preview.content[:4]!=b''
     assert not list(Path(os.environ['KOTOBA_DATA']).glob(f'{pid}*partial*'))
+
+def test_japanese_edit_invalidates_timing_without_changing_translation():
+    project=create();pid=project['id']
+    added=client.post(f'/api/projects/{pid}/segments',json={
+        'start':0,'end':1,'japanese':'今日[きょう]です。','vietnamese':'Hôm nay.',
+        'timing':[{'text':'今日','start':0,'end':.4}]}).json()
+    sid=added['id']
+    unchanged=client.put(f'/api/projects/{pid}/segments/{sid}',json={**added,'vietnamese':'Hôm nay nhé.'})
+    assert unchanged.status_code==200 and unchanged.json()['timing']==added['timing']
+    edited=client.put(f'/api/projects/{pid}/segments/{sid}',json={**added,'japanese':'明日[あした]です。'})
+    assert edited.status_code==200
+    assert edited.json()['alignment_status']=='stale' and edited.json()['timing']==[]
+    assert edited.json()['flagged'] is True
+
+def test_legacy_timing_and_metrics_endpoint():
+    project=create();pid=project['id']
+    segment=client.post(f'/api/projects/{pid}/segments',json={
+        'start':0,'end':1,'japanese':'日本語','timing':[{'text':'日本語','start':0,'end':.8}]}).json()
+    assert segment['alignment_status']=='legacy'
+    assert segment['timing'][0]['text']=='日本語'
+    assert client.get(f'/api/projects/{pid}/jobs/missing/metrics').status_code==404
