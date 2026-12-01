@@ -163,6 +163,33 @@ def split_aligned(ruby: str, start: float, end: float, tokens: list[dict], max_c
     return output
 
 
+def translation_parts(parts: list[dict], translation: str) -> list[str]:
+    """Display an old segment's translation alongside its shorter Japanese cues."""
+    if len(parts) <= 1:
+        return [translation]
+    words = translation.split()
+    if not words:
+        return [''] * len(parts)
+    lengths = [len(plain_with_offsets(part['japanese'])[0]) for part in parts]
+    total = sum(lengths) or 1
+    cursor = offset = 0
+    result = []
+    for index, part in enumerate(parts[:-1]):
+        offset += lengths[index]
+        remaining = len(parts) - index - 1
+        minimum = min(len(words), cursor + 1)
+        maximum = max(minimum, len(words) - remaining)
+        target = max(minimum, min(maximum, round(len(words) * offset / total)))
+        ending = plain_with_offsets(part['japanese'])[0].rstrip()
+        punctuation = r'[.!?。！？]$' if ending.endswith(tuple('。！？!?')) else r'[,;:]$' if ending.endswith(tuple('、，,')) else None
+        stops = [i for i in range(minimum, maximum + 1) if punctuation and re.search(punctuation, words[i-1])]
+        cut = min(stops, key=lambda i: abs(i-target)) if stops else target
+        result.append(' '.join(words[cursor:cut]))
+        cursor = cut
+    result.append(' '.join(words[cursor:]))
+    return result
+
+
 def deduplicate_overlap(segments: list[dict]) -> list[dict]:
     result=[]
     for segment in sorted(segments,key=lambda s:(s['start'],s['end'])):

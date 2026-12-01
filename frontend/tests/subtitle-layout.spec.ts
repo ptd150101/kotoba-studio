@@ -1,7 +1,35 @@
 import { mkdirSync } from 'node:fs';
 import { test, expect } from '@playwright/test';
 import {resolve} from 'node:path';
-import { subtitleLines, subtitlePages } from '../src/subtitle-layout';
+import { subtitleLines, subtitlePages, translationPages } from '../src/subtitle-layout';
+
+test('Vietnamese follows the active Japanese page without repeating the whole sentence',()=>{
+ const pages=subtitlePages('いいな。じゃあ多分今日私[わたし]はお寿司[すし]を食[た]べます。',13);
+ const translated=translationPages(pages,'Hay đấy. Vậy thì có lẽ hôm nay tôi sẽ ăn sushi.');
+ expect(translated[0]).toBe('Hay đấy.');
+ expect(translated.join(' ')).toBe('Hay đấy. Vậy thì có lẽ hôm nay tôi sẽ ăn sushi.');
+ expect(translated.every(part=>part.length<55)).toBe(true);
+});
+
+test('seeking changes Japanese and Vietnamese together in an existing lesson',async({page})=>{
+ const segment={id:'s1',start:0,end:4,japanese:'いいな。じゃあ多分今日私[わたし]はお寿司[すし]を食[た]べます。',
+  vietnamese:'Hay đấy. Vậy thì có lẽ hôm nay tôi sẽ ăn sushi.',speaker:'',flagged:false,timing:[],alignment_status:'unaligned'};
+ const project={id:'p1',name:'Bài cũ',duration:4,audio_streams:[{index:1,channels:2,language:'jpn',title:''}],audio_stream:1,channel:'mix',status:'ready',created_at:'',segments:[segment]};
+ await page.route('**/api/projects',route=>route.fulfill({json:[project]}));
+ await page.route('**/api/projects/p1',route=>route.fulfill({json:project}));
+ await page.route('**/api/projects/p1/jobs',route=>route.fulfill({json:[]}));
+ await page.goto('/');
+ await page.getByRole('button',{name:'Bài học của tôi'}).click();
+ await page.locator('.library-item').filter({hasText:'Bài cũ'}).click();
+ await expect(page.locator('.jp-overlay')).toContainText('いいな。');
+ await expect(page.locator('.vi-overlay')).toHaveText('Hay đấy.');
+ const seek=page.getByRole('slider',{name:'Seek video'});
+ await seek.focus();await seek.press('End');
+ for(let i=0;i<5;i++)await seek.press('ArrowLeft');
+ await expect(page.locator('.jp-overlay')).not.toContainText('いいな。');
+ await expect(page.locator('.vi-overlay')).not.toContainText('Hay đấy.');
+ await expect(page.locator('.vi-overlay')).toContainText('sushi.');
+});
 
 test('long Ruby subtitles paginate as one short line at a time', () => {
  const source='兄[あに]は大学[だいがく]で英語[えいご]を勉強[べんきょう]していますから英語[えいご]が上手[じょうず]です。皆[みな]さんこんにちは。';
