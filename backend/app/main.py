@@ -637,7 +637,7 @@ def processing_metrics(pid: str, job_id: str):
         rows = db.execute('SELECT stage,duration_ms,metadata FROM job_metrics WHERE job_id=? ORDER BY rowid',(job_id,)).fetchall()
         project = project_or_404(pid)
     stages=[{'stage':r['stage'],'duration_ms':r['duration_ms'],**json.loads(r['metadata'])} for r in rows]
-    total=sum(r['duration_ms'] for r in stages if r['stage'] in ('audio_extraction','worker_total'))
+    total=next((r['duration_ms'] for r in stages if r['stage']=='job_total'),sum(r['duration_ms'] for r in stages if r['stage'] in ('audio_extraction','worker_total')))
     duration=project['duration'] or 0
     return {'job_id':job_id,'audio_duration_sec':duration,'total_measured_ms':round(total,2),
             'rtf':round(total/1000/duration,3) if duration else None,'stages':stages}
@@ -670,6 +670,7 @@ def _process_job(job_id: str, pid: str, request: PipelineRequest, worker: str):
             CANCELLED.discard(job_id)
 
 def _process_job_inner(job_id: str, pid: str, request: PipelineRequest, worker: str):
+    job_started=time.perf_counter()
     project = project_or_404(pid)
     job_update(job_id,'running','audio',5)
     audio = ROOT / (pid + '-audio.wav')
@@ -690,6 +691,7 @@ def _process_job_inner(job_id: str, pid: str, request: PipelineRequest, worker: 
             env={**os.environ, **({'HF_TOKEN': get_token()} if get_token() else {}), 'PYTHONIOENCODING': 'utf-8'})
         record_metric(job_id,'worker_total',(time.perf_counter()-worker_started)*1000)
         job_update(job_id,'running','saving',90)
+        saving_started=time.perf_counter()
         response = json.loads(output)
         validated = [SegmentInput.model_validate(s) for s in response['segments']]
         from .timing import timing_quality
@@ -712,6 +714,8 @@ def _process_job_inner(job_id: str, pid: str, request: PipelineRequest, worker: 
                 db.execute('INSERT INTO segments(id,project_id,start,end,japanese,vietnamese,speaker,timing,flagged,alignment_status) VALUES(?,?,?,?,?,?,?,?,?,?)',
                   (str(uuid.uuid4()),pid,s.start,s.end,s.japanese,s.vietnamese,s.speaker,json.dumps(s.timing),int(s.flagged),s.alignment_status))
             db.execute("UPDATE projects SET status='complete' WHERE id=?",(pid,))
+        record_metric(job_id,'saving',(time.perf_counter()-saving_started)*1000)
+        record_metric(job_id,'job_total',(time.perf_counter()-job_started)*1000)
         job_update(job_id,'done','complete',100)
     except (KeyError, ValueError, json.JSONDecodeError) as exc:
         raise HTTPException(502, 'AI worker returned invalid segments') from exc

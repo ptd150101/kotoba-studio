@@ -28,7 +28,7 @@ def main():
             log = (data / "llama-server.log").open("a", encoding="utf-8")
             translation = subprocess.Popen(
                 [str(server), "--model", str(model), "--alias", "hy-mt3",
-                 "--host", "127.0.0.1", "--port", "8081", "--n-gpu-layers", "99", "--ctx-size", "4096"],
+                 "--host", "127.0.0.1", "--port", "8081", "--n-gpu-layers", "99", "--ctx-size", "4096", "--parallel", "2"],
                 cwd=server.parent, stdout=log, stderr=subprocess.STDOUT,
             )
             print("Hy-MT3 Q8 server starting on 127.0.0.1:8081", flush=True)
