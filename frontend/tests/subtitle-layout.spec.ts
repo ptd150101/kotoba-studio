@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test';
 import {resolve} from 'node:path';
 import { subtitleLines, subtitlePages } from '../src/subtitle-layout';
 
-test('long Ruby subtitles paginate into at most two short lines', () => {
+test('long Ruby subtitles paginate as one short line at a time', () => {
  const source='兄[あに]は大学[だいがく]で英語[えいご]を勉強[べんきょう]していますから英語[えいご]が上手[じょうず]です。皆[みな]さんこんにちは。';
  const lines=subtitleLines(source,13);
  expect(lines.length).toBeGreaterThan(2);
@@ -12,17 +12,19 @@ test('long Ruby subtitles paginate into at most two short lines', () => {
   expect(line.text).not.toMatch(/\[[^\]]*$/);
   expect([...line.text.replace(/([々〆〇ヶ一-龯]+)\[[^\[\]]+\]/g,'$1')].length).toBeLessThanOrEqual(13);
  }
- for (let i=0;i<lines.length;i+=2) expect(lines.slice(i,i+2).length).toBeLessThanOrEqual(2);
+ expect(subtitlePages(source,13).every(page=>page.lines.length===1)).toBe(true);
 });
 
-test('balances a two-line cue without a one-character tail', () => {
+test('punctuation ends a page and long sentences stay on one line', () => {
  const source='兄[あに]は大学[だいがく]で英語[えいご]を勉強[べんきょう]していますから英語[えいご]が上手[じょうず]です。';
  const pages=subtitlePages(source,21);
- expect(pages.length).toBe(1);
- expect(pages[0].lines).toHaveLength(2);
- const lengths=pages[0].lines.map(line=>[...line.text.replace(/([々〆〇ヶ一-龯]+)\[[^\[\]]+\]/g,'$1')].length);
- expect(Math.abs(lengths[0]-lengths[1])).toBeLessThanOrEqual(8);
- expect(Math.min(...lengths)).toBeGreaterThan(5);
+ expect(pages.length).toBeGreaterThan(1);
+ expect(pages.every(page=>page.lines.length===1)).toBe(true);
+ expect(pages.map(page=>page.lines[0].text).join('')).toBe(source);
+ const sentences=subtitlePages('今日[きょう]です。明日[あした]も行[い]きます。',21);
+ expect(sentences.map(page=>page.lines[0].text)).toEqual(['今日[きょう]です。','明日[あした]も行[い]きます。']);
+ expect(subtitlePages('今日はとてもいい天気ですね、明日も出かけましょう。',21).map(page=>page.lines[0].text))
+  .toEqual(['今日はとてもいい天気ですね、','明日も出かけましょう。']);
 });
 
 test('karaoke renders Ruby tokens and a dark caption panel', async ({page}) => {
@@ -30,6 +32,7 @@ test('karaoke renders Ruby tokens and a dark caption panel', async ({page}) => {
  await page.getByRole('button',{name:/Một ngày ở Tokyo|Tokyo day|東京/}).first().click();
  const line=page.locator('.video-stage .karaoke-token-line').first();
  await expect(line).toBeVisible();
+ await expect(page.locator('.video-stage .karaoke-token-line')).toHaveCount(1);
  await expect(line.locator('.karaoke-token ruby')).toHaveCount(2);
  const panel=page.locator('.video-stage .subtitle-overlay');
  const background=await panel.evaluate(el=>getComputedStyle(el).backgroundColor);

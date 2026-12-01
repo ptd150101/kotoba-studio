@@ -20,3 +20,11 @@ def test_no_single_character_last_cue():
     parts=split_subtitle(text,0,12)
     assert ''.join(part for part,_,_ in parts)==text
     assert all(7<=len(clean_ruby(part))<=36 for part,_,_ in parts)
+
+
+def test_short_sentences_and_natural_commas_are_separate_cues():
+    for text, first in [('今日[きょう]です。明日[あした]も行[い]きます。','今日[きょう]です。'),
+                        ('今日はとてもいい天気ですね、明日も出かけましょう。','今日はとてもいい天気ですね、')]:
+        parts=split_subtitle(text,0,4)
+        assert parts[0][0]==first
+        assert ''.join(part for part,_,_ in parts)==text

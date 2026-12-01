@@ -159,7 +159,7 @@ def speaker_for(turns,start,end):
 def clean_ruby(text):
     return re.sub(r'([々〆〇ヶ一-龯]+)\[([^\[\]]+)\]',r'\1',text)
 
-def split_subtitle(text, start, end):
+def split_subtitle(text, start, end, max_chars=21):
     """Build short cues at punctuation or phrase boundaries, keeping Ruby intact."""
     atoms = re.findall(r'[々〆〇ヶ一-龯]+\[[^\[\]]+\]|.', text, re.S)
     def length(part):
@@ -168,11 +168,11 @@ def split_subtitle(text, start, end):
     cursor = 0
     while cursor < len(atoms):
         remaining = ''.join(atoms[cursor:])
-        if length(remaining) <= 36:
+        if length(remaining) <= max_chars:
             sentence_end = next((i+1 for i in range(cursor, len(atoms)-1)
-                if clean_ruby(atoms[i]) in '。！？!?' and
-                length(''.join(atoms[cursor:i+1])) >= 8 and
-                length(''.join(atoms[i+1:])) >= 8), None)
+                if clean_ruby(atoms[i]) in '。！？!?' or
+                (clean_ruby(atoms[i]) in '、，,' and length(''.join(atoms[cursor:i+1])) >= 8
+                 and length(''.join(atoms[i+1:])) >= 5)), None)
             if sentence_end:
                 chunks.append(''.join(atoms[cursor:sentence_end]))
                 cursor = sentence_end
@@ -183,15 +183,22 @@ def split_subtitle(text, start, end):
         candidates = []
         for index in range(cursor, len(atoms)):
             count += length(atoms[index])
-            if count > 36:
+            if count > max_chars:
+                break
+            if clean_ruby(atoms[index]) in '。！？!?' and index<len(atoms)-1:
+                candidates=[(100,index+1)]
                 break
             tail = length(''.join(atoms[index+1:]))
             if 0 < tail < 7:
                 continue
+            sentence_tail = next((length(''.join(atoms[index+1:j+1])) for j in range(index+1,len(atoms))
+                                  if clean_ruby(atoms[j]) in '。！？!?'), tail)
+            if 0 < sentence_tail < 7:
+                continue
             ending = clean_ruby(atoms[index])
             bonus = 18 if ending in '。！？!?' else 7 if ending in '、，,' else 2 if ending in 'はがをにでとへもねよ' else 0
-            if count >= 9:
-                candidates.append((bonus - abs(count-30)*.35, index+1))
+            if count >= 6:
+                candidates.append((bonus - abs(count-max_chars)*.35, index+1))
         stop = max(candidates)[1] if candidates else min(cursor+1,len(atoms))
         chunks.append(''.join(atoms[cursor:stop]))
         cursor = stop

@@ -15,6 +15,30 @@ def test_align_then_split_keeps_readings_and_absolute_timing():
     assert cues[1]['timing'][0]['char_start']==0
 
 
+def test_sentence_punctuation_splits_short_aligned_cues():
+    source='今日[きょう]です。明日[あした]も行[い]きます。'
+    words=[{'text':text,'start_time':i*.4,'end_time':(i+1)*.4} for i,text in
+           enumerate(('今日','です','明日','も','行きます'))]
+    cues=split_aligned(source,0,3,map_tokens(source,words,0,3))
+    assert [cue['japanese'] for cue in cues]==['今日[きょう]です。','明日[あした]も行[い]きます。']
+    assert cues[0]['end']<=cues[1]['start']
+
+
+def test_ass_exports_one_japanese_line_per_sentence_and_keeps_translation_once():
+    from app.main import make_ass
+    source='今日[きょう]です。明日[あした]も行[い]きます。'
+    words=[{'text':text,'start_time':i*.4,'end_time':(i+1)*.4} for i,text in
+           enumerate(('今日','です','明日','も','行きます'))]
+    for timing, status in [(map_tokens(source, words, 0, 3),'aligned'),([], 'unaligned')]:
+        ass=make_ass([{'japanese':source,'vietnamese':'Hôm nay. Ngày mai cũng đi.',
+                       'start':0,'end':3,'timing':timing,'alignment_status':status}])
+        japanese=[line for line in ass.splitlines() if ',Japanese,' in line]
+        assert len(japanese)==2
+        assert '今日' in japanese[0] and '明日' not in japanese[0]
+        assert '明日' in japanese[1] and '今日' not in japanese[1]
+        assert ass.count(',Vietnamese,')==1
+
+
 def test_repeats_and_unmatched_tokens_are_explicit():
     timing=map_tokens('はい。はい。',[
       {'text':'はい','start_time':0,'end_time':.3},
