@@ -3,8 +3,11 @@ import os
 import tempfile
 import time
 from pathlib import Path
+import pytest
 
-os.environ['KOTOBA_DATA'] = tempfile.mkdtemp(prefix='kotoba-windows-delete-')
+pytestmark = pytest.mark.skipif(os.name != 'nt', reason='Windows file handles and taskkill are required')
+
+os.environ.setdefault('KOTOBA_DATA', tempfile.mkdtemp(prefix='kotoba-windows-delete-'))
 from fastapi.testclient import TestClient
 from app import main
 
