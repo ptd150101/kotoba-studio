@@ -33,3 +33,23 @@ export function subtitlePages(source:string,lineLimit=21):SubtitlePage[]{
  return pages.length?pages:[{lines:[{text:source,start:0,end:0}],start:0,end:0}];
 }
 export function subtitleLines(source:string,maxChars:number){return subtitlePages(source,maxChars).flatMap(page=>page.lines)}
+
+/** Split an existing translation for display; the stored 1:1 segment is unchanged. */
+export function translationPages(pages:SubtitlePage[],translation:string):string[]{
+ if(pages.length<=1)return [translation];
+ const words=translation.trim().match(/\S+/g)||[];
+ if(!words.length)return pages.map(()=>'');
+ const total=pages[pages.length-1].end||1;
+ let cursor=0;
+ return pages.map((page,index)=>{
+  if(index===pages.length-1)return words.slice(cursor).join(' ');
+  const remaining=pages.length-index-1;
+  const min=Math.min(words.length,cursor+1),max=Math.max(min,words.length-remaining);
+  const target=Math.max(min,Math.min(max,Math.round(words.length*page.end/total)));
+  const punctuation=/[。！？!?]$/.test(page.lines[0].text)?/[.!?。！？]$/:/[、，,]$/.test(page.lines[0].text)?/[,;:]$/:null;
+  const stops=punctuation?Array.from({length:Math.max(0,max-min+1)},(_,i)=>min+i).filter(i=>punctuation.test(words[i-1])):[];
+  const cut=stops.length?stops.reduce((best,i)=>Math.abs(i-target)<Math.abs(best-target)?i:best):target;
+  const part=words.slice(cursor,cut).join(' ');cursor=cut;
+  return part;
+ });
+}

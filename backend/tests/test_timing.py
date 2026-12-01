@@ -24,7 +24,7 @@ def test_sentence_punctuation_splits_short_aligned_cues():
     assert cues[0]['end']<=cues[1]['start']
 
 
-def test_ass_exports_one_japanese_line_per_sentence_and_keeps_translation_once():
+def test_ass_exports_matching_japanese_and_vietnamese_parts():
     from app.main import make_ass
     source='今日[きょう]です。明日[あした]も行[い]きます。'
     words=[{'text':text,'start_time':i*.4,'end_time':(i+1)*.4} for i,text in
@@ -36,7 +36,18 @@ def test_ass_exports_one_japanese_line_per_sentence_and_keeps_translation_once()
         assert len(japanese)==2
         assert '今日' in japanese[0] and '明日' not in japanese[0]
         assert '明日' in japanese[1] and '今日' not in japanese[1]
-        assert ass.count(',Vietnamese,')==1
+        vietnamese=[line for line in ass.splitlines() if ',Vietnamese,' in line]
+        assert len(vietnamese)==2
+        assert 'Hôm nay.' in vietnamese[0] and 'Ngày mai' not in vietnamese[0]
+        assert 'Ngày mai cũng đi.' in vietnamese[1]
+
+
+def test_translation_parts_preserve_words_and_handle_empty_text():
+    from app.timing import translation_parts
+    parts=[{'japanese':'いいな。'},{'japanese':'じゃあ多分今日私[わたし]はお寿司[すし]を食[た]べます。'}]
+    translated=translation_parts(parts,'Hay đấy. Vậy thì có lẽ hôm nay tôi sẽ ăn sushi.')
+    assert translated==['Hay đấy.','Vậy thì có lẽ hôm nay tôi sẽ ăn sushi.']
+    assert translation_parts(parts,'')==['','']
 
 
 def test_repeats_and_unmatched_tokens_are_explicit():

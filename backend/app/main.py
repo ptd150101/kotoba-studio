@@ -930,9 +930,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     lines = [header]
     for s in segments:
         start,end=ass_time(s['start']),ass_time(s['end'])
-        if s['vietnamese'].strip():
-            lines.append(f"Dialogue: 0,{start},{end},Vietnamese,,0,0,0,,{ass_escape(s['vietnamese'])}\n")
-        from .timing import renderable_timing, split_aligned
+        from .timing import renderable_timing, split_aligned, translation_parts
         timing=renderable_timing(s['japanese'],s['start'],s['end'],s['timing'],s.get('alignment_status','legacy'))
         if timing:
             display=split_aligned(s['japanese'],s['start'],s['end'],timing)
@@ -940,8 +938,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             from .worker_local import split_subtitle
             display=[{'japanese':text,'start':a,'end':b,'timing':[]}
                      for text,a,b in split_subtitle(s['japanese'],s['start'],s['end'])]
-        for part in display:
+        for part,translated in zip(display,translation_parts(display,s['vietnamese'])):
             a,b=ass_time(part['start']),ass_time(part['end'])
+            if translated.strip():
+                lines.append(f'Dialogue: 0,{a},{b},Vietnamese,,0,0,0,,{ass_escape(translated)}\n')
             japanese = ass_escape(plain(part['japanese']))
             aligned=[t for t in part['timing'] if t.get('status') in ('aligned','partial') and
                      isinstance(t.get('char_start'),int) and isinstance(t.get('char_end'),int)]
