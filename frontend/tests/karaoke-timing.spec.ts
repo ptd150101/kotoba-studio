@@ -20,7 +20,9 @@ test('player colors an untimed を and final punctuation with nearby words',asyn
  await page.route('**/api/projects/p1',route=>route.fulfill({json:project}));
  await page.route('**/api/projects/p1/jobs',route=>route.fulfill({json:[]}));
  await page.goto('/');
- await page.getByText('Karaoke').first().click();
+ await page.getByRole('button',{name:'Bài học của tôi'}).click();
+ await page.locator('.library-item').filter({hasText:'Karaoke'}).click();
+ await expect(page.getByRole('slider',{name:'Seek video'})).toBeVisible();
  const particle=page.locator('.jp-overlay .karaoke-token').filter({hasText:'を'});
  const punctuation=page.locator('.jp-overlay .karaoke-token').filter({hasText:'。'});
  const seek=page.locator('input.player-progress');
