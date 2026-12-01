@@ -56,3 +56,17 @@ def test_batch_order_and_oom_recovery(monkeypatch):
         return [i*2 for i in batch]
     assert list(inference_batches(list(range(5)),infer,4))==[(i,i*2) for i in range(5)]
     assert calls==[4,2,2,1]
+
+
+def test_checkpoint_keeps_successful_translation_and_resume_skips_it(tmp_path):
+    from app.worker_local import write_checkpoint
+    import json
+    path=tmp_path/'saved.json'
+    segments=[{'japanese':'今日','vietnamese':'already translated','flagged':False},{'japanese':'明日','vietnamese':'','flagged':False}]
+    calls=[]
+    def server(text,previous):
+        calls.append((text,previous))
+        return 'translated'
+    translate_segments(segments,server,concurrency=2,checkpoint=lambda rows:write_checkpoint(path,'key',rows))
+    assert calls==[('明日','今日')]
+    assert json.loads(path.read_text(encoding='utf-8'))['segments']==segments

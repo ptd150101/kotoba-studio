@@ -180,3 +180,35 @@ def renderable_timing(ruby: str, start: float, end: float, tokens: list[dict], s
         tokens = map_tokens(ruby, [{'text': t['text'], 'start_time': t['start']-start,
                                     'end_time': t['end']-start} for t in tokens], start, end)
     return tokens if timing_quality(ruby, start, end, tokens) in ('aligned', 'partial') else []
+
+
+def trim_duplicate_prefix(previous: list[dict], ruby: str, tokens: list[dict]):
+    """Trim only an exactly repeated, time-overlapping prefix on a safe Ruby boundary."""
+    clean, ends=plain_with_offsets(ruby)
+    left=[t for t in previous if t.get('status')=='aligned']
+    right=[t for t in tokens if t.get('status')=='aligned']
+    if not left or not right or right[0]['char_start']!=0:
+        return ruby,tokens
+    def same(a,b):
+        overlap=min(a['end'],b['end'])-max(a['start'],b['start'])
+        return normalized(a['text'])==normalized(b['text']) and overlap>.5*min(a['end']-a['start'],b['end']-b['start'])
+    for count in range(min(len(left),len(right)),0,-1):
+        if not all(same(a,b) for a,b in zip(left[-count:],right[:count])):
+            continue
+        cut=right[count-1]['char_end']
+        if any(t.get('status')!='aligned' and t['start']<right[count-1]['end'] for t in tokens):
+            continue
+        if count<len(right):
+            cut=right[count]['char_start']
+        if any(a<cut<b for a,b in [(len(plain_with_offsets(ruby[:m.start()])[0]),len(plain_with_offsets(ruby[:m.start()])[0])+len(m.group(1))) for m in RUBY.finditer(ruby)]):
+            continue
+        if normalized(clean[right[count-1]['char_end']:cut]):
+            continue
+        if count==len(right) and normalized(clean[cut:]):
+            continue
+        if count==len(right):
+            return '',[]
+        retained=[{**t,'char_start':t['char_start']-cut,'char_end':t['char_end']-cut}
+                  if 'char_start' in t else t for t in tokens if t not in right[:count]]
+        return ruby[ends[cut-1]:],retained
+    return ruby,tokens

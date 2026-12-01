@@ -89,3 +89,16 @@ def test_renderable_timing_rejects_failed_and_mismatched_text():
     assert renderable_timing('今日',0,1,tokens,'failed') == []
     assert renderable_timing('今日',0,1,tokens,'aligned') == tokens
     assert timing_quality('「今日」',0,1,map_tokens('「今日」',[{'text':'今日','start_time':0,'end_time':.5}],0,1)) == 'aligned'
+
+
+def test_partial_overlap_prefix_trim_requires_matching_time_and_keeps_ruby():
+    from app.timing import trim_duplicate_prefix
+    previous=map_tokens('今日[きょう]日本語[にほんご]',[
+      {'text':'今日','start_time':0,'end_time':.5},{'text':'日本語','start_time':.5,'end_time':1}],0,1)
+    source='日本語[にほんご]を勉強[べんきょう]'
+    current=map_tokens(source,[{'text':'日本語','start_time':0,'end_time':.5},
+        {'text':'を','start_time':.5,'end_time':.6},{'text':'勉強','start_time':.6,'end_time':1}],.5,1.5)
+    text,tokens=trim_duplicate_prefix(previous,source,current)
+    assert text=='を勉強[べんきょう]' and tokens[0]['char_start']==0
+    shifted=[{**t,'start':t['start']+1,'end':t['end']+1} for t in current]
+    assert trim_duplicate_prefix(previous,source,shifted)==(source,shifted)
