@@ -1,0 +1,119 @@
+"""Canonical token timing and cue construction shared by the processing pipeline.
+
+Seconds remain the public API unit for existing lessons. New tokens additionally carry
+character offsets and an explicit alignment status; old timing arrays remain readable.
+"""
+from __future__ import annotations
+
+import re
+import unicodedata
+from difflib import SequenceMatcher
+
+RUBY = re.compile(r'([々〆〇ヶ一-龯]+)\[([^\[\]]+)\]')
+PUNCT = set('。、！？!?，, .\n')
+
+
+def plain_with_offsets(ruby: str) -> tuple[str, list[int]]:
+    clean, ends = [], []
+    cursor = 0
+    for match in RUBY.finditer(ruby):
+        for pos in range(cursor, match.start()):
+            clean.append(ruby[pos]); ends.append(pos + 1)
+        for pos in range(match.start(), match.start() + len(match.group(1))):
+            clean.append(ruby[pos]); ends.append(match.end()) if pos == match.start() + len(match.group(1)) - 1 else ends.append(pos + 1)
+        cursor = match.end()
+    for pos in range(cursor, len(ruby)):
+        clean.append(ruby[pos]); ends.append(pos + 1)
+    return ''.join(clean), ends
+
+
+def normalized(text: str) -> str:
+    return ''.join(c for c in unicodedata.normalize('NFKC', text) if c not in PUNCT and not c.isspace())
+
+
+def map_tokens(ruby: str, raw: list[dict], offset: float, audio_end: float) -> list[dict]:
+    clean, _ = plain_with_offsets(ruby)
+    # Normalize one source character at a time so offsets survive width changes.
+    indexed = [(c, i) for i, ch in enumerate(clean) for c in normalized(ch)]
+    source = ''.join(c for c, _ in indexed)
+    cursor = 0
+    result = []
+    for token in raw:
+        token_text = str(token['text'])
+        target = normalized(token_text)
+        begin = source.find(target, cursor) if target else -1
+        status = 'aligned'
+        if begin < 0 and target:
+            # Local monotonic match tolerates one omitted or substituted character.
+            choices = [(SequenceMatcher(None, target, source[i:i+len(target)]).ratio(), i)
+                       for i in range(cursor, min(len(source)-len(target)+1, cursor+12))]
+            score, begin = max(choices, default=(0, -1))
+            if score < .75:
+                begin = -1
+            else:
+                status = 'partial'
+        start = round(offset + float(token['start_time']), 3)
+        end = round(offset + float(token['end_time']), 3)
+        if begin < 0 or end <= start or start < offset - .1 or end > audio_end + .1:
+            result.append({'text':token_text,'start':start,'end':end,'status':'unaligned'})
+            continue
+        cursor = begin + len(target)
+        result.append({'text':token_text,'start':start,'end':end,
+                       'char_start':indexed[begin][1], 'char_end':indexed[cursor-1][1]+1,
+                       'status':status})
+    return result
+
+
+def split_aligned(ruby: str, start: float, end: float, tokens: list[dict], max_chars: int = 30) -> list[dict]:
+    clean, ends = plain_with_offsets(ruby)
+    valid = [t for t in tokens if t.get('status') in ('aligned','partial') and 'char_end' in t]
+    if not valid or any(t.get('status') == 'unaligned' for t in tokens):
+        return [{'japanese':ruby,'start':start,'end':end,'timing':tokens,'flagged':True}]
+    # A cue boundary must be after an aligned word and must not bisect a Ruby span.
+    cuts = []
+    group_start = 0
+    ruby_boundaries = [(len(plain_with_offsets(ruby[:m.start()])[0]),
+                        len(plain_with_offsets(ruby[:m.start()])[0])+len(m.group(1))) for m in RUBY.finditer(ruby)]
+    for index, token in enumerate(valid[:-1]):
+        next_token = valid[index+1]
+        length = token['char_end'] - valid[group_start]['char_start']
+        gap = next_token['start'] - token['end']
+        punctuation = clean[token['char_end']:next_token['char_start']]
+        safe = not any(a < next_token['char_start'] < b for a,b in ruby_boundaries)
+        if safe and (length >= max_chars or (length >= 8 and (gap >= .55 or any(c in '。！？!?' for c in punctuation)))) and len(clean)-token['char_end'] >= 5:
+            cuts.append(index+1)
+            group_start = index+1
+    groups = []
+    left = 0
+    for cut in cuts + [len(valid)]:
+        groups.append(valid[left:cut]); left = cut
+    output=[]
+    ruby_start=0
+    for index, group in enumerate(groups):
+        next_clean = groups[index+1][0]['char_start'] if index+1<len(groups) else len(clean)
+        ruby_end = ends[next_clean-1] if next_clean else 0
+        subset = [{**t,'char_start':t['char_start']-group[0]['char_start'],
+                   'char_end':t['char_end']-group[0]['char_start']} for t in group]
+        cue_start = max(start, group[0]['start'] - .08, output[-1]['end'] if output else start)
+        cue_end = min(end, group[-1]['end'] + .12)
+        if index+1<len(groups):
+            cue_end = min(cue_end, groups[index+1][0]['start'])
+        output.append({'japanese':ruby[ruby_start:ruby_end], 'start':round(cue_start,3),
+                       'end':round(max(cue_start+.01,cue_end),3), 'timing':subset,
+                       'flagged':any(t.get('status')!='aligned' for t in subset)})
+        ruby_start=ruby_end
+    return output
+
+
+def deduplicate_overlap(segments: list[dict]) -> list[dict]:
+    result=[]
+    for segment in sorted(segments,key=lambda s:(s['start'],s['end'])):
+        text=normalized(plain_with_offsets(segment['japanese'])[0])
+        duplicate=next((old for old in result[-4:] if text and text==normalized(plain_with_offsets(old['japanese'])[0])
+                        and min(segment['end'],old['end'])-max(segment['start'],old['start'])
+                        > .6*min(segment['end']-segment['start'],old['end']-old['start'])),None)
+        if duplicate is None:
+            result.append(segment)
+        elif len([t for t in segment['timing'] if t.get('status')=='aligned']) > len([t for t in duplicate['timing'] if t.get('status')=='aligned']):
+            result[result.index(duplicate)] = segment
+    return sorted(result,key=lambda s:s['start'])

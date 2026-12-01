@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 import wave
+import time
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.request import Request, urlopen
 from .hf_credentials import get_token
@@ -22,6 +24,18 @@ def report(stage, progress, completed=0, total=0, detail=''):
     print('KOTOBA_PROGRESS '+json.dumps({'stage':stage,'progress':progress,'completed':completed,
                                           'total':total,'detail':detail},ensure_ascii=False),
           file=sys.stderr,flush=True)
+
+@contextmanager
+def measured(stage, **metadata):
+    started=time.perf_counter()
+    try:
+        yield
+    finally:
+        event={'stage':stage,'duration_ms':round((time.perf_counter()-started)*1000,2),**metadata}
+        print('KOTOBA_METRIC '+json.dumps(event),file=sys.stderr,flush=True)
+
+def metric_since(stage, started, **metadata):
+    print('KOTOBA_METRIC '+json.dumps({'stage':stage,'duration_ms':round((time.perf_counter()-started)*1000,2),**metadata}),file=sys.stderr,flush=True)
 
 def read_wav(path):
     import numpy as np
@@ -219,14 +233,45 @@ def local_translator():
         return tokenizer.decode(output[0][inputs['input_ids'].shape[-1]:],skip_special_tokens=True).strip()
     return infer
 
+def translate_segments(segments, server=translate, fallback_factory=local_translator):
+    fallback=None
+    server_available=True
+    previous=''
+    started=time.perf_counter()
+    report('translation',83,total=len(segments),detail='hy-server')
+    for i,s in enumerate(segments):
+        clean=clean_ruby(s['japanese'])
+        try:
+            if server_available:
+                try:
+                    s['vietnamese']=server(clean,previous)
+                except Exception as server_exc:
+                    server_available=False
+                    print(f'Hy-MT3 server unavailable, loading local fallback: {server_exc}',file=sys.stderr)
+                    report('translation',83,detail='local-fallback',completed=i,total=len(segments))
+                    fallback=fallback_factory()
+                    s['vietnamese']=fallback(clean,previous)
+            else:
+                s['vietnamese']=fallback(clean,previous)
+        except Exception as exc:
+            print(f'Translation failed on line {i}: {exc}',file=sys.stderr)
+            s['flagged']=True
+        previous=clean
+        report('translation',83+round(6*(i+1)/max(1,len(segments))),i+1,len(segments),detail='local-fallback' if fallback else 'hy-server')
+    metric_since('translation',started,segment_count=len(segments),provider='local-fallback' if fallback else 'hy-server')
+
 def run(request):
+    started=time.perf_counter()
     report('startup',20,detail='torch')
     import torch
     report('startup',20,detail='asr-libraries')
     from huggingface_hub import snapshot_download
     from qwen_asr import Qwen3ASRModel,Qwen3ForcedAligner
+    metric_since('imports',started)
     report('startup',20,detail='audio')
-    path=Path(request['audio']); settings=request['settings'];audio=read_wav(path)
+    path=Path(request['audio']); settings=request['settings']
+    with measured('audio_decode'):
+        audio=read_wav(path)
     if request.get('action') == 'align':
         text=clean_ruby(request['japanese'])
         start=float(request['start']);end=float(request['end'])
@@ -240,11 +285,15 @@ def run(request):
                                'end':round(start+float(word.end_time),3)} for word in aligned]}
     duration=len(audio)/RATE
     report('vad',21,detail=settings.get('vad','firered'))
+    started=time.perf_counter()
     windows=vad_intervals(path,settings.get('vad','firered'),duration)
+    metric_since('vad',started,chunk_count=len(windows))
     report('vad',28,total=len(windows))
     if not windows:return {'segments':[]}
     report('diarization',30,detail=settings.get('diarization','auto'))
+    started=time.perf_counter()
     turns,limit_hit=diarize(path,settings.get('diarization','auto'),audio)
+    metric_since('diarization',started,provider=settings.get('diarization','auto'))
     report('diarization',38,detail=f'{len(set(t[2] for t in turns))} speakers')
     distinct={t[2] for t in turns}
     # In the automatic mode, single-speaker videos do not show a redundant label.
@@ -252,61 +301,57 @@ def run(request):
     mode=settings.get('mode','subtitle')
     report('ruby-model',40,detail='Loading Ruby-ASR model')
     repo=str(MODEL_ROOT / 'ruby') if (MODEL_ROOT / 'ruby' / mode).exists() else snapshot_download('hshispeech/Ruby-ASR-1.7B',allow_patterns=[f'{mode}/*'])
+    started=time.perf_counter()
     model=Qwen3ASRModel.from_pretrained(f'{repo}/{mode}',dtype=torch.float16,device_map='cuda')
+    metric_since('asr_load',started)
     report('asr',42,total=len(windows))
-    segments=[]
+    asr_started=time.perf_counter()
+    from .timing import map_tokens, split_aligned, deduplicate_overlap
+    candidates=[]
     with tempfile.TemporaryDirectory() as temporary:
+        asr_started=time.perf_counter()
         for i,(start,end) in enumerate(windows):
             report('asr',42+round(27*i/len(windows)),i,len(windows))
             chunk=Path(temporary)/f'candidate-{i}.wav'
             write_wav(chunk,audio[round(start*RATE):round(end*RATE)])
             japanese=model.transcribe(audio=str(chunk))[0].text.strip()
-            if not japanese:continue
-            # Keep each subtitle short. Align and translate the split lines separately.
-            for part,part_start,part_end in split_subtitle(japanese,start,end):
-                line_path=Path(temporary)/f'{len(segments)}.wav'
-                write_wav(line_path,audio[round(part_start*RATE):round(part_end*RATE)])
-                segments.append({'start':part_start,'end':part_end,'japanese':part,
-                   'vietnamese':'','speaker':speaker_for(turns,part_start,part_end) if show_speaker else '',
-                   'flagged':limit_hit or (i>0 and start<windows[i-1][1]),'timing':[]})
+            if japanese:
+                candidates.append((start,end,japanese,i))
             report('asr',42+round(27*(i+1)/len(windows)),i+1,len(windows))
         del model;gc.collect()
+        metric_since('asr',asr_started,chunk_count=len(windows),segment_count=len(candidates))
         if torch.cuda.is_available():torch.cuda.empty_cache()
         report('aligner-model',70,detail='Loading forced aligner')
         aligner_id=str(MODEL_ROOT / 'qwen-aligner') if (MODEL_ROOT / 'qwen-aligner').exists() else 'Qwen/Qwen3-ForcedAligner-0.6B'
+        started=time.perf_counter()
         aligner=Qwen3ForcedAligner.from_pretrained(aligner_id,dtype=torch.float16,device_map='cuda:0')
-        report('alignment',72,total=len(segments))
-        for i,s in enumerate(segments):
-            chunk=Path(temporary)/f'{i}.wav'
+        metric_since('alignment_load',started)
+        report('alignment',72,total=len(candidates))
+        alignment_started=time.perf_counter()
+        segments=[]
+        for i,(start,end,japanese,window_index) in enumerate(candidates):
+            chunk=Path(temporary)/f'candidate-{window_index}.wav'
             try:
-                aligned=aligner.align(audio=str(chunk),text=clean_ruby(s['japanese']),language='Japanese')[0]
-                s['timing']=[{'text':w.text,'start':round(s['start']+float(w.start_time),3),
-                             'end':round(s['start']+float(w.end_time),3)} for w in aligned]
+                aligned=aligner.align(audio=str(chunk),text=clean_ruby(japanese),language='Japanese')[0]
+                words=[{'text':w.text,'start_time':w.start_time,'end_time':w.end_time} for w in aligned]
+                timing=map_tokens(japanese,words,start,end)
+                parts=split_aligned(japanese,start,end,timing)
             except Exception as exc:
-                print(f'Align failed on line {i}: {exc}',file=sys.stderr)
-                s['flagged']=True
-            report('alignment',72+round(10*(i+1)/max(1,len(segments))),i+1,len(segments))
+                print(f'Align failed on chunk {i}: {exc}',file=sys.stderr)
+                parts=[{'start':start,'end':end,'japanese':japanese,'timing':[],'flagged':True}]
+            for part in parts:
+                part['vietnamese']=''
+                part['speaker']=speaker_for(turns,part['start'],part['end']) if show_speaker else ''
+                part['flagged']=part['flagged'] or limit_hit or (window_index>0 and start<windows[window_index-1][1])
+                part['alignment_status']='aligned' if part['timing'] and not part['flagged'] else 'partial'
+                segments.append(part)
+            report('alignment',72+round(10*(i+1)/max(1,len(candidates))),i+1,len(candidates))
         del aligner;gc.collect()
+        metric_since('alignment',alignment_started,segment_count=len(segments))
         if torch.cuda.is_available():torch.cuda.empty_cache()
+    segments=deduplicate_overlap(segments)
     if settings.get('translation','local')!='none':
-        report('translation',83,total=len(segments),detail='hy-server')
-        fallback=None
-        previous=''
-        for i,s in enumerate(segments):
-            clean=clean_ruby(s['japanese'])
-            try:
-                try:s['vietnamese']=translate(clean,previous)
-                except Exception as server_exc:
-                    if fallback is None:
-                        print(f'Hy-MT3 server unavailable, loading local fallback: {server_exc}',file=sys.stderr)
-                        report('translation',83,detail='local-fallback',completed=i,total=len(segments))
-                        fallback=local_translator()
-                    s['vietnamese']=fallback(clean,previous)
-            except Exception as exc:
-                print(f'Translation failed on line {i}: {exc}',file=sys.stderr)
-                s['flagged']=True
-            previous=clean
-            report('translation',83+round(6*(i+1)/max(1,len(segments))),i+1,len(segments),detail='local-fallback' if fallback else 'hy-server')
+        translate_segments(segments)
     return {'segments':segments}
 
 if __name__=='__main__':

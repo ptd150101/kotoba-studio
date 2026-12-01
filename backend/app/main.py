@@ -16,6 +16,7 @@ import time
 from collections import deque
 from pathlib import Path
 from contextlib import contextmanager
+from typing import Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile, Request
 from fastapi.responses import FileResponse, Response
@@ -50,6 +51,9 @@ with database() as db:
       japanese TEXT NOT NULL, vietnamese TEXT DEFAULT '', speaker TEXT DEFAULT '',
       timing TEXT DEFAULT '[]', flagged INTEGER DEFAULT 0,
       FOREIGN KEY(project_id) REFERENCES projects(id))""")
+    segment_columns = {row['name'] for row in db.execute('PRAGMA table_info(segments)')}
+    if 'alignment_status' not in segment_columns:
+        db.execute("ALTER TABLE segments ADD COLUMN alignment_status TEXT NOT NULL DEFAULT 'legacy'")
     db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
     db.execute("""CREATE TABLE IF NOT EXISTS deletion_jobs (
       project_id TEXT PRIMARY KEY, state TEXT NOT NULL, error TEXT DEFAULT '',
@@ -58,6 +62,9 @@ with database() as db:
       id TEXT PRIMARY KEY, project_id TEXT NOT NULL, state TEXT NOT NULL,
       step TEXT NOT NULL, progress INTEGER NOT NULL DEFAULT 0, error TEXT DEFAULT '',
       settings TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS job_metrics (
+      job_id TEXT NOT NULL, stage TEXT NOT NULL, duration_ms REAL NOT NULL,
+      metadata TEXT NOT NULL DEFAULT '{}', PRIMARY KEY(job_id,stage))""")
     columns = {row['name'] for row in db.execute('PRAGMA table_info(processing_jobs)')}
     for column, definition in {'detail': "TEXT NOT NULL DEFAULT ''", 'completed': 'INTEGER NOT NULL DEFAULT 0',
                                'total': 'INTEGER NOT NULL DEFAULT 0', 'updated_at': 'REAL NOT NULL DEFAULT 0'}.items():
@@ -81,6 +88,11 @@ def job_update(job_id, state, step, progress, error='', detail='', completed=0, 
     with database() as db:
         db.execute('UPDATE processing_jobs SET state=?,step=?,progress=?,error=?,detail=?,completed=?,total=?,updated_at=? WHERE id=?',
                    (state,step,progress,error,detail,completed,total,time.time(),job_id))
+
+def record_metric(job_id, stage, duration_ms, **metadata):
+    with database() as db:
+        db.execute('INSERT OR REPLACE INTO job_metrics(job_id,stage,duration_ms,metadata) VALUES(?,?,?,?)',
+                   (job_id,stage,round(duration_ms,2),json.dumps(metadata)))
 
 def run_worker_step(job_id, worker, payload, env, timeout=7200):
     """Drain worker stderr while it runs; stdout remains a single JSON response."""
@@ -108,6 +120,14 @@ def run_worker_step(job_id, worker, payload, env, timeout=7200):
                                        detail=str(event.get('detail',''))[:160],
                                        completed=max(0,int(event.get('completed',0))),
                                        total=max(0,int(event.get('total',0))))
+                    except (KeyError,TypeError,ValueError,json.JSONDecodeError):
+                        pass
+                elif line.startswith('KOTOBA_METRIC '):
+                    try:
+                        event = json.loads(line[len('KOTOBA_METRIC '):])
+                        if event['stage'] in {'imports','audio_decode','vad','diarization','asr_load','asr','alignment_load','alignment','translation'}:
+                            record_metric(job_id,event['stage'],float(event['duration_ms']),
+                                          **{k:v for k,v in event.items() if k not in ('stage','duration_ms')})
                     except (KeyError,TypeError,ValueError,json.JSONDecodeError):
                         pass
                 elif line:
@@ -176,6 +196,8 @@ def serialize_segment(row):
     result = dict(row)
     result['timing'] = json.loads(result['timing'])
     result['flagged'] = bool(result['flagged'])
+    if result['alignment_status'] == 'legacy' and not result['timing']:
+        result['alignment_status'] = 'unaligned'
     return result
 
 class SegmentInput(BaseModel):
@@ -185,6 +207,7 @@ class SegmentInput(BaseModel):
     vietnamese: str = Field(default='', max_length=2000)
     speaker: str = Field(default='', max_length=80)
     timing: list[dict] = Field(default_factory=list)
+    alignment_status: Literal['legacy','unaligned','aligned','partial','stale','failed'] = 'legacy'
     flagged: bool = False
 
 class Selection(BaseModel):
@@ -408,6 +431,8 @@ def choose_audio(pid: str, selection: Selection):
         raise HTTPException(422, 'Invalid channel for this track')
     with database() as db:
         db.execute('UPDATE projects SET audio_stream=?,channel=? WHERE id=?', (selection.audio_stream, selection.channel, pid))
+        if selection.audio_stream != project['audio_stream'] or selection.channel != project['channel']:
+            db.execute("UPDATE segments SET timing='[]',alignment_status='stale',flagged=1 WHERE project_id=?",(pid,))
     return serialize_project(project_or_404(pid))
 
 @app.get('/api/projects/{pid}/video')
@@ -500,12 +525,15 @@ def get_segment(pid: str, sid: str):
 
 @app.put('/api/projects/{pid}/segments/{sid}')
 def update_segment(pid: str, sid: str, segment: SegmentInput):
-    get_segment(pid,sid)
+    old = get_segment(pid,sid)
     if segment.end <= segment.start or (project_or_404(pid)['duration'] and segment.end > project_or_404(pid)['duration'] + .1):
         raise HTTPException(422, 'Line must fit within the video duration')
+    changed = old['japanese'] != segment.japanese or old['start'] != segment.start or old['end'] != segment.end
+    timing = [] if changed else old['timing']
+    status = 'stale' if changed else old['alignment_status']
     with database() as db:
-        db.execute('UPDATE segments SET start=?,end=?,japanese=?,vietnamese=?,speaker=?,timing=?,flagged=? WHERE project_id=? AND id=?',
-            (segment.start,segment.end,segment.japanese,segment.vietnamese,segment.speaker,json.dumps(segment.timing),int(segment.flagged),pid,sid))
+        db.execute('UPDATE segments SET start=?,end=?,japanese=?,vietnamese=?,speaker=?,timing=?,alignment_status=?,flagged=? WHERE project_id=? AND id=?',
+            (segment.start,segment.end,segment.japanese,segment.vietnamese,segment.speaker,json.dumps(timing),status,int(segment.flagged or changed),pid,sid))
     return get_segment(pid,sid)
 
 @app.post('/api/projects/{pid}/segments/{sid}/realign')
@@ -535,7 +563,7 @@ def realign_segment(pid: str, sid: str):
                              or t['start'] < segment['start']-.1 or t['end'] > segment['end']+.1 or t['end'] <= t['start'] for t in timing):
             raise HTTPException(502,'Aligner returned invalid word timestamps')
         with database() as db:
-            db.execute('UPDATE segments SET timing=? WHERE project_id=? AND id=?',(json.dumps(timing),pid,sid))
+            db.execute("UPDATE segments SET timing=?,alignment_status='aligned' WHERE project_id=? AND id=?",(json.dumps(timing),pid,sid))
         return get_segment(pid,sid)
     except (ValueError,KeyError,json.JSONDecodeError) as exc:
         raise HTTPException(502,'Aligner returned invalid data') from exc
@@ -583,6 +611,18 @@ def processing_status(pid: str, job_id: str):
         raise HTTPException(404, 'Processing job not found')
     return row
 
+@app.get('/api/projects/{pid}/jobs/{job_id}/metrics')
+def processing_metrics(pid: str, job_id: str):
+    processing_status(pid,job_id)
+    with database() as db:
+        rows = db.execute('SELECT stage,duration_ms,metadata FROM job_metrics WHERE job_id=? ORDER BY rowid',(job_id,)).fetchall()
+        project = project_or_404(pid)
+    stages=[{'stage':r['stage'],'duration_ms':r['duration_ms'],**json.loads(r['metadata'])} for r in rows]
+    total=sum(r['duration_ms'] for r in stages if r['stage'] in ('audio_extraction','worker_total'))
+    duration=project['duration'] or 0
+    return {'job_id':job_id,'audio_duration_sec':duration,'total_measured_ms':round(total,2),
+            'rtf':round(total/1000/duration,3) if duration else None,'stages':stages}
+
 @app.post('/api/projects/{pid}/jobs/{job_id}/cancel')
 def cancel_job(pid: str, job_id: str):
     row = processing_status(pid, job_id)
@@ -619,13 +659,17 @@ def _process_job_inner(job_id: str, pid: str, request: PipelineRequest, worker: 
     if project['channel'] != 'mix':
         cmd += ['-af', f"pan=mono|c0=c{'0' if project['channel']=='left' else '1'}"]
     cmd += ['-ac','1','-ar','16000','-c:a','pcm_s16le',str(audio)]
+    audio_started=time.perf_counter()
     run_step(job_id,cmd,timeout=3600)
+    record_metric(job_id,'audio_extraction',(time.perf_counter()-audio_started)*1000)
     job_update(job_id,'running','transcription',20)
     # Worker reads one JSON request on stdin and returns {segments:[...]} on stdout.
     # No shell execution; worker executable is configured by the local operator.
     try:
+        worker_started=time.perf_counter()
         output = run_worker_step(job_id,worker,{'audio': str(audio), 'settings': request.model_dump()},
             env={**os.environ, **({'HF_TOKEN': get_token()} if get_token() else {}), 'PYTHONIOENCODING': 'utf-8'})
+        record_metric(job_id,'worker_total',(time.perf_counter()-worker_started)*1000)
         job_update(job_id,'running','saving',90)
         response = json.loads(output)
         validated = [SegmentInput.model_validate(s) for s in response['segments']]
@@ -642,8 +686,8 @@ def _process_job_inner(job_id: str, pid: str, request: PipelineRequest, worker: 
                 raise InterruptedError('Cancelled')
             db.execute('DELETE FROM segments WHERE project_id=?',(pid,))
             for s in validated:
-                db.execute('INSERT INTO segments(id,project_id,start,end,japanese,vietnamese,speaker,timing,flagged) VALUES(?,?,?,?,?,?,?,?,?)',
-                  (str(uuid.uuid4()),pid,s.start,s.end,s.japanese,s.vietnamese,s.speaker,json.dumps(s.timing),int(s.flagged)))
+                db.execute('INSERT INTO segments(id,project_id,start,end,japanese,vietnamese,speaker,timing,flagged,alignment_status) VALUES(?,?,?,?,?,?,?,?,?,?)',
+                  (str(uuid.uuid4()),pid,s.start,s.end,s.japanese,s.vietnamese,s.speaker,json.dumps(s.timing),int(s.flagged),s.alignment_status))
             db.execute("UPDATE projects SET status='complete' WHERE id=?",(pid,))
         job_update(job_id,'done','complete',100)
     except (KeyError, ValueError, json.JSONDecodeError) as exc:
@@ -681,6 +725,15 @@ def ass_ruby_events(s, start, end):
         x = round(origin + (preceding + span_width / 2) * 31)
         x = max(80, min(1840, x))
         reading = ass_escape(match.group(2))
+        begin=len(plain(s['japanese'][:match.start()]))
+        finish=begin+len(match.group(1))
+        tokens=[t for t in s['timing'] if t.get('status') in ('aligned','partial') and
+                t.get('char_start',10**9)<finish and t.get('char_end',-1)>begin]
+        if tokens and s.get('alignment_status') not in ('stale','legacy'):
+            a=min(t['start'] for t in tokens);b=max(t['end'] for t in tokens)
+            delay=max(0,round((a-s['start'])*100))
+            length=max(1,round((b-a)*100))
+            reading=f'{{\\k{delay}}}{{\\k{length}}}{reading}'
         events.append(f'Dialogue: 1,{start},{end},Ruby,,0,0,0,,{{\\an2\\pos({x},868)}}{reading}\n')
     return events
 
@@ -707,13 +760,19 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         japanese = ass_escape(plain(s['japanese']))
         # Karaoke syllable timing in ASS is applied when aligned tokens are available.
         timing=s['timing']
-        if timing and all('start' in t and 'end' in t and 'text' in t for t in timing) and ''.join(str(t['text']) for t in timing) == plain(s['japanese']):
-            pieces=[];cursor=s['start']
-            for token in timing:
+        aligned=[t for t in timing if t.get('status') in ('aligned','partial') and
+                 isinstance(t.get('char_start'),int) and isinstance(t.get('char_end'),int)]
+        if aligned and s.get('alignment_status') not in ('stale','legacy'):
+            pieces=[];cursor=s['start'];position=0;clean=plain(s['japanese'])
+            for token in aligned:
+                a,b=token['char_start'],token['char_end']
+                if a<position or b>len(clean) or b<=a:continue
+                pieces.append(ass_escape(clean[position:a]))
                 gap=max(0,round((token['start']-cursor)*100))
                 if gap:pieces.append('{\\k'+str(gap)+'}')
-                pieces.append('{\\k'+str(max(1,round((token['end']-token['start'])*100)))+'}'+ass_escape(str(token['text'])))
-                cursor=token['end']
+                pieces.append('{\\k'+str(max(1,round((token['end']-token['start'])*100)))+'}'+ass_escape(clean[a:b]))
+                position=b;cursor=token['end']
+            pieces.append(ass_escape(clean[position:]))
             japanese=''.join(pieces)
         for style, content in [('Japanese',japanese),('Vietnamese',ass_escape(s['vietnamese']))]:
             if content.strip():

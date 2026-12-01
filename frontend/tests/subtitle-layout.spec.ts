@@ -24,14 +24,12 @@ test('balances a two-line cue without a one-character tail', () => {
  expect(Math.min(...lengths)).toBeGreaterThan(5);
 });
 
-test('karaoke keeps two registered layers and a dark caption panel', async ({page}) => {
+test('karaoke renders Ruby tokens and a dark caption panel', async ({page}) => {
  await page.goto('/');
  await page.getByRole('button',{name:/Một ngày ở Tokyo|Tokyo day|東京/}).first().click();
- const line=page.locator('.video-stage .karaoke-wrap').first();
+ const line=page.locator('.video-stage .karaoke-token-line').first();
  await expect(line).toBeVisible();
- await expect(page.locator('.video-stage .karaoke-wrap')).toHaveCount(1);
- await expect(line.locator('.karaoke-base')).toHaveCount(1);
- await expect(line.locator('.karaoke-active')).toHaveCount(1);
+ await expect(line.locator('.karaoke-token ruby')).toHaveCount(2);
  const panel=page.locator('.video-stage .subtitle-overlay');
  const background=await panel.evaluate(el=>getComputedStyle(el).backgroundColor);
  expect(background).toMatch(/rgba?\(10, 13, 22/);
