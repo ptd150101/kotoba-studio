@@ -1,5 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { test, expect } from '@playwright/test';
+import {resolve} from 'node:path';
 import { subtitleLines, subtitlePages } from '../src/subtitle-layout';
 
 test('long Ruby subtitles paginate into at most two short lines', () => {
@@ -35,4 +36,20 @@ test('karaoke renders Ruby tokens and a dark caption panel', async ({page}) => {
  expect(background).toMatch(/rgba?\(10, 13, 22/);
  mkdirSync('visual-results',{recursive:true});
  await page.screenshot({path:'visual-results/subtitle-player.png'});
+});
+
+test('selected dialogue does not remain on video during silence',async({page})=>{
+ await page.goto('/');
+ await page.getByRole('button',{name:'Tạo bài học mới'}).first().click();
+ await page.locator('input[type=file]').setInputFiles(resolve('tests/fixtures/clip.mp4'));
+ await page.getByRole('dialog').getByRole('button',{name:'Tải video lên'}).click();
+ await page.getByRole('button',{name:'Thêm câu'}).last().click();
+ await page.getByRole('textbox',{name:'Tiếng Nhật (Kanji[ふりがな])'}).fill('今日[きょう]です。');
+ await page.getByRole('spinbutton',{name:'Kết thúc (giây)'}).fill('0.5');
+ await page.getByRole('button',{name:'Lưu câu'}).click();
+ await page.locator('.segment-content').first().click();
+ await expect(page.locator('.jp-overlay')).toContainText('今日');
+ await page.getByRole('slider',{name:'Seek video'}).focus();
+ await page.keyboard.press('End');
+ await expect(page.locator('.jp-overlay')).toBeEmpty();
 });
