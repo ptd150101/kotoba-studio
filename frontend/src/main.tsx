@@ -55,7 +55,8 @@ function alignedText(s:Segment,currentTime:number){
  const valid=timing.length>0;
  const activeToken=valid?timing.find(t=>t.status!=='unaligned'&&currentTime>=t.start&&currentTime<t.end):undefined;
  const pastToken=valid?[...timing].reverse().find(t=>t.status!=='unaligned'&&currentTime>=t.end):undefined;
- const position=activeToken?.char_start??pastToken?.char_end??0;
+ const plainLength=s.japanese.replace(/([々〆〇ヶ一-龯]+)\[[^\[\]]+\]/g,'$1').length;
+ const position=valid?(activeToken?.char_start??pastToken?.char_end??0):Math.floor(Math.max(0,Math.min(.999,(currentTime-s.start)/Math.max(.01,s.end-s.start)))*plainLength);
  const page=pages.find(p=>position<p.end)||pages[pages.length-1];
  if(!page)return null;
  return <span className="karaoke-page">{page.lines.map((line,i)=>{

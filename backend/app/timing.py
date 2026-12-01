@@ -109,7 +109,7 @@ def timing_quality(ruby: str, start: float, end: float, tokens: list[dict]) -> s
     return 'partial' if partial or not spoken.issubset(covered) else 'aligned'
 
 
-def split_aligned(ruby: str, start: float, end: float, tokens: list[dict], max_chars: int = 30) -> list[dict]:
+def split_aligned(ruby: str, start: float, end: float, tokens: list[dict], max_chars: int = 21) -> list[dict]:
     clean, ends = plain_with_offsets(ruby)
     valid = [t for t in tokens if t.get('status') in ('aligned','partial') and 'char_end' in t]
     if not valid:
@@ -126,7 +126,8 @@ def split_aligned(ruby: str, start: float, end: float, tokens: list[dict], max_c
         gap = next_token['start'] - token['end']
         punctuation = clean[token['char_end']:next_token['char_start']]
         safe = not any(a < next_token['char_start'] < b for a,b in ruby_boundaries)
-        if safe and (length >= max_chars or (length >= 8 and (gap >= .55 or any(c in '。！？!?' for c in punctuation)))) and len(clean)-token['char_end'] >= 5:
+        sentence_end = any(c in '。！？!?' for c in punctuation)
+        if safe and (sentence_end or (length >= max_chars or (length >= 8 and (gap >= .55 or any(c in '、，,' for c in punctuation))))) and (sentence_end or len(clean)-token['char_end'] >= 5):
             cuts.append(index+1)
             group_start = index+1
     groups = []

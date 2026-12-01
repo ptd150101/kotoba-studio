@@ -930,29 +930,37 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     lines = [header]
     for s in segments:
         start,end=ass_time(s['start']),ass_time(s['end'])
-        japanese = ass_escape(plain(s['japanese']))
-        # Karaoke syllable timing in ASS is applied when aligned tokens are available.
-        from .timing import renderable_timing
+        if s['vietnamese'].strip():
+            lines.append(f"Dialogue: 0,{start},{end},Vietnamese,,0,0,0,,{ass_escape(s['vietnamese'])}\n")
+        from .timing import renderable_timing, split_aligned
         timing=renderable_timing(s['japanese'],s['start'],s['end'],s['timing'],s.get('alignment_status','legacy'))
-        aligned=[t for t in timing if t.get('status') in ('aligned','partial') and
-                 isinstance(t.get('char_start'),int) and isinstance(t.get('char_end'),int)]
-        if aligned:
-            pieces=[];cursor=s['start'];position=0;clean=plain(s['japanese'])
-            for token in aligned:
-                a,b=token['char_start'],token['char_end']
-                if a<position or b>len(clean) or b<=a:continue
-                prefix=ass_escape(clean[position:a])
-                if position:pieces.append(prefix)
-                gap=max(0,round((token['start']-cursor)*100))
-                if gap:pieces.append('{\\k'+str(gap)+'}')
-                pieces.append('{\\k'+str(max(1,round((token['end']-token['start'])*100)))+'}'+(prefix if not position else '')+ass_escape(clean[a:b]))
-                position=b;cursor=token['end']
-            pieces.append(ass_escape(clean[position:]))
-            japanese=''.join(pieces)
-        for style, content in [('Japanese',japanese),('Vietnamese',ass_escape(s['vietnamese']))]:
-            if content.strip():
-                lines.append(f'Dialogue: 0,{start},{end},{style},,0,0,0,,{content}\n')
-        lines.extend(ass_ruby_events({**s,'timing':timing,'alignment_status':'aligned' if timing else 'failed'},start,end))
+        if timing:
+            display=split_aligned(s['japanese'],s['start'],s['end'],timing)
+        else:
+            from .worker_local import split_subtitle
+            display=[{'japanese':text,'start':a,'end':b,'timing':[]}
+                     for text,a,b in split_subtitle(s['japanese'],s['start'],s['end'])]
+        for part in display:
+            a,b=ass_time(part['start']),ass_time(part['end'])
+            japanese = ass_escape(plain(part['japanese']))
+            aligned=[t for t in part['timing'] if t.get('status') in ('aligned','partial') and
+                     isinstance(t.get('char_start'),int) and isinstance(t.get('char_end'),int)]
+            if aligned:
+                pieces=[];cursor=part['start'];position=0;clean=plain(part['japanese'])
+                for token in aligned:
+                    left,right=token['char_start'],token['char_end']
+                    if left<position or right>len(clean) or right<=left:continue
+                    prefix=ass_escape(clean[position:left])
+                    if position:pieces.append(prefix)
+                    gap=max(0,round((token['start']-cursor)*100))
+                    if gap:pieces.append('{\\k'+str(gap)+'}')
+                    pieces.append('{\\k'+str(max(1,round((token['end']-token['start'])*100)))+'}'+(prefix if not position else '')+ass_escape(clean[left:right]))
+                    position=right;cursor=token['end']
+                pieces.append(ass_escape(clean[position:]))
+                japanese=''.join(pieces)
+            if japanese.strip():
+                lines.append(f'Dialogue: 0,{a},{b},Japanese,,0,0,0,,{japanese}\n')
+            lines.extend(ass_ruby_events({**part,'alignment_status':'aligned' if timing else 'failed'},a,b))
     return ''.join(lines)
 
 def anki_rows(pid, segments, with_audio=False):
