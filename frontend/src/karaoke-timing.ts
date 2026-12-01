@@ -27,5 +27,6 @@ export function renderableTiming(japanese:string,start:number,end:number,timing:
   if(token.status==='aligned'&&plain.slice(token.char_start,token.char_end).normalize('NFKC').replace(/[\p{P}\s]/gu,'')!==token.text.normalize('NFKC').replace(/[\p{P}\s]/gu,''))return [];
   cursor=token.char_end!;
  }
- return mapped.filter(t=>t.status==='aligned'||t.status==='partial');
+ return mapped.filter(t=>(t.status==='aligned'||t.status==='partial')&&
+  plain.slice(t.char_start!,t.char_end!).normalize('NFKC').replace(/[\p{P}\s]/gu,'')===t.text.normalize('NFKC').replace(/[\p{P}\s]/gu,''));
 }
