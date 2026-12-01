@@ -32,7 +32,9 @@ def test_video_upload_audio_segment_and_exports():
     assert client.patch(f'/api/projects/{pid}/audio',json={'audio_stream':stream,'channel':'mix'}).status_code==200
     assert client.get(f'/api/projects/{pid}/video',headers={'Range':'bytes=0-99'}).status_code in (200,206)
     assert client.get(f'/api/projects/{pid}/preview').status_code == 200
-    assert client.get(f'/api/projects/{pid}/preview').content
+    assert client.get(f'/api/projects/{pid}/preview').content == Path(project['video_path']).read_bytes()
+    poster=client.get(f'/api/projects/{pid}/poster')
+    assert poster.status_code==200 and poster.content.startswith(b'\xff\xd8')
     assert client.post(f'/api/projects/{pid}/segments',json={'start':2,'end':1,'japanese':'日本語'}).status_code==422
     assert client.post(f'/api/projects/{pid}/segments',json={'start':1,'end':5,'japanese':'日本語'}).status_code==422
     r=client.post(f'/api/projects/{pid}/segments',json={'start':0,'end':1.5,'japanese':'今日[きょう]は晴[は]れ','vietnamese':'Hôm nay trời nắng','flagged':True})
@@ -218,3 +220,19 @@ def test_delete_returns_before_slow_file_cleanup(monkeypatch):
         if client.get(f'/api/deletions/{pid}').json()['state']=='done':break
         time.sleep(.05)
     assert client.get(f'/api/deletions/{pid}').json()['state']=='done'
+
+def test_non_browser_video_generates_poster_and_atomic_preview(tmp_path):
+    source=tmp_path/'legacy.mkv'
+    subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-y',
+       '-f','lavfi','-i','color=c=blue:s=320x180:r=25',
+       '-f','lavfi','-i','sine=frequency=700:duration=2',
+       '-t','2','-c:v','mpeg4','-c:a','aac',str(source)],check=True)
+    created=client.post('/api/projects',data={'name':'Legacy'},
+       files={'file':('legacy.mkv',source.read_bytes(),'video/x-matroska')})
+    assert created.status_code==201,created.text
+    pid=created.json()['id']
+    poster=client.get(f'/api/projects/{pid}/poster')
+    assert poster.status_code==200 and poster.content.startswith(b'\xff\xd8')
+    preview=client.get(f'/api/projects/{pid}/preview')
+    assert preview.status_code==200 and preview.content[:4]!=b''
+    assert not list(Path(os.environ['KOTOBA_DATA']).glob(f'{pid}*partial*'))
