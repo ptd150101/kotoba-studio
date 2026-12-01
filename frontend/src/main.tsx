@@ -5,6 +5,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrig
 import { VideoPlayer } from './components/VideoPlayer';
 import { PerformanceReport } from './components/PerformanceReport';
 import { subtitlePages } from './subtitle-layout';
+import { withLegacyOffsets } from './karaoke-timing';
 import { ProviderSettings, type PipelineSettings } from './components/ProviderSettings';
 import { Theme as AstryxTheme } from '@astryxdesign/core/theme';
 import { Button as AstryxButton } from '@astryxdesign/core/Button';
@@ -43,11 +44,11 @@ const demo:Project = {id:'sample',name:'Một ngày ở Tokyo',duration:43,audio
 ]};
 function rubyText(source:string){const chunks=source.split(/([々〆〇ヶ一-龯]+\[[^\[\]]+\])/g).filter(Boolean);return chunks.map((s,i)=>{const m=s.match(/^([々〆〇ヶ一-龯]+)\[([^\[\]]+)\]$/);return m?<ruby key={i}>{m[1]}<rt>{m[2]}</rt></ruby>:<React.Fragment key={i}>{s}</React.Fragment>})}
 function alignedText(s:Segment,currentTime:number){
- const clean=s.japanese.replace(/([々〆〇ヶ一-龯]+)\[[^\[\]]+\]/g,'$1');
+ const timing=withLegacyOffsets(s.japanese,s.timing||[]);
  const pages=subtitlePages(s.japanese,window.innerWidth<600?13:21);
- const valid=s.alignment_status!=='stale' && s.timing?.some(token=>token.status==='aligned'||token.status==='partial'||token.char_start!==undefined);
- const activeToken=valid?s.timing.find(t=>t.status!=='unaligned'&&currentTime>=t.start&&currentTime<t.end):undefined;
- const pastToken=valid?[...s.timing].reverse().find(t=>t.status!=='unaligned'&&currentTime>=t.end):undefined;
+ const valid=s.alignment_status!=='stale' && timing.some(token=>token.status==='aligned'||token.status==='partial'||token.char_start!==undefined);
+ const activeToken=valid?timing.find(t=>t.status!=='unaligned'&&currentTime>=t.start&&currentTime<t.end):undefined;
+ const pastToken=valid?[...timing].reverse().find(t=>t.status!=='unaligned'&&currentTime>=t.end):undefined;
  const position=activeToken?.char_start??pastToken?.char_end??0;
  const page=pages.find(p=>position<p.end)||pages[pages.length-1];
  if(!page)return null;
@@ -58,7 +59,7 @@ function alignedText(s:Segment,currentTime:number){
    const match=atom.match(/^([々〆〇ヶ一-龯]+)\[([^\[\]]+)\]$/);
    const length=match?match[1].length:atom.length;
    const a=cursor,b=cursor+length;cursor=b;
-   const tokens=valid?s.timing.filter(t=>t.char_start!==undefined&&t.char_end!==undefined&&t.char_start<b&&t.char_end>a&&t.status!=='unaligned'):[];
+   const tokens=valid?timing.filter(t=>t.char_start!==undefined&&t.char_end!==undefined&&t.char_start<b&&t.char_end>a&&t.status!=='unaligned'):[];
    const state=tokens.some(t=>currentTime>=t.start&&currentTime<t.end)?'active':tokens.length&&tokens.every(t=>currentTime>=t.end)?'completed':'upcoming';
    return <span className={`karaoke-token ${state}`} data-start={tokens.length?Math.min(...tokens.map(t=>t.start)):undefined} data-end={tokens.length?Math.max(...tokens.map(t=>t.end)):undefined} key={j}>{match?<ruby>{match[1]}<rt>{match[2]}</rt></ruby>:atom}</span>;
   })}</span>;
