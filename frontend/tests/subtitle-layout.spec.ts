@@ -65,8 +65,9 @@ test('new upload starts at zero after seeking in another lesson',async({page})=>
  };
  await upload();
  const seek=page.getByRole('slider',{name:'Seek video'});
- await seek.fill('1.2');
- await expect(seek).toHaveValue('1.2');
+ await seek.focus();
+ await page.keyboard.press('End');
+ await expect(seek).not.toHaveValue('0');
  await page.getByRole('button',{name:'Tổng quan'}).click();
  await upload();
  await expect(page.getByRole('slider',{name:'Seek video'})).toHaveValue('0');
