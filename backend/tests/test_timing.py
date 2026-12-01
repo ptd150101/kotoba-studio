@@ -90,6 +90,13 @@ def test_renderable_timing_rejects_failed_and_mismatched_text():
     assert renderable_timing('今日',0,1,tokens,'aligned') == tokens
     assert timing_quality('「今日」',0,1,map_tokens('「今日」',[{'text':'今日','start_time':0,'end_time':.5}],0,1)) == 'aligned'
 
+def test_partial_token_with_wrong_text_is_not_rendered_as_karaoke():
+    from app.timing import renderable_timing
+    tokens=[{'text':'今日','start':0,'end':.3,'char_start':0,'char_end':2,'status':'aligned'},
+            {'text':'学交します','start':.4,'end':.7,'char_start':2,'char_end':7,'status':'partial'}]
+    assert timing_quality('今日学校します',0,1,tokens)=='partial'
+    assert [t['text'] for t in renderable_timing('今日学校します',0,1,tokens,'partial')]==['今日']
+
 
 def test_partial_overlap_prefix_trim_requires_matching_time_and_keeps_ruby():
     from app.timing import trim_duplicate_prefix

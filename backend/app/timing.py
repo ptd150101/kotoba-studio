@@ -185,7 +185,11 @@ def renderable_timing(ruby: str, start: float, end: float, tokens: list[dict], s
                                         'end_time': t['end']-start} for t in tokens], start, end)
         except (KeyError, TypeError, ValueError):
             return []
-    return tokens if timing_quality(ruby, start, end, tokens) in ('aligned', 'partial') else []
+    if timing_quality(ruby, start, end, tokens) not in ('aligned', 'partial'):
+        return []
+    clean, _ = plain_with_offsets(ruby)
+    return [t for t in tokens if t.get('status') in ('aligned', 'partial')
+            and normalized(clean[t['char_start']:t['char_end']]) == normalized(t['text'])]
 
 
 def trim_duplicate_prefix(previous: list[dict], ruby: str, tokens: list[dict]):
