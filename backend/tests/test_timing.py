@@ -110,3 +110,11 @@ def test_overlap_trim_does_not_delete_uncovered_spoken_text():
     text='今日も学校です'
     new=map_tokens(text,[{'text':'今日','start_time':0,'end_time':.4},{'text':'学校','start_time':.5,'end_time':1},{'text':'です','start_time':1,'end_time':1.5}],0,2)
     assert trim_duplicate_prefix(old,text,new)==(text,new)
+
+
+def test_invalid_aligner_time_does_not_poison_valid_neighbours():
+    tokens=map_tokens('今日学校',[{'text':'今日','start_time':0,'end_time':.4},
+        {'text':'未確認','start_time':float('nan'),'end_time':.5},
+        {'text':'学校','start_time':.5,'end_time':1}],0,2)
+    assert [t['text'] for t in tokens]==['今日','学校']
+    assert timing_quality('今日学校',0,2,tokens)=='aligned'

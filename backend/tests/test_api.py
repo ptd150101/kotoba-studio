@@ -257,3 +257,30 @@ def test_legacy_timing_and_metrics_endpoint():
     assert segment['alignment_status']=='legacy'
     assert segment['timing'][0]['text']=='日本語'
     assert client.get(f'/api/projects/{pid}/jobs/missing/metrics').status_code==404
+
+
+def test_processing_blocks_edits_and_commit_cancellation():
+    from app import main
+    pid=create()['id']
+    saved=client.post(f'/api/projects/{pid}/segments',json={'start':0,'end':1,'japanese':'今日'}).json()
+    with main.database() as db:
+        db.execute("INSERT INTO processing_jobs(id,project_id,state,step,settings) VALUES(?,?,?,?,?)",
+                   ('commit-job',pid,'running','saving','{}'))
+    try:
+        assert client.put(f"/api/projects/{pid}/segments/{saved['id']}",json={**saved,'japanese':'明日'}).status_code==409
+        assert client.delete(f"/api/projects/{pid}/segments/{saved['id']}").status_code==409
+        assert client.post(f'/api/projects/{pid}/segments',json={'start':0,'end':1,'japanese':'明日'}).status_code==409
+        assert client.post(f'/api/projects/{pid}/jobs/commit-job/cancel').status_code==409
+    finally:
+        main.job_update('commit-job','done','complete',100)
+    assert client.get(f"/api/projects/{pid}/segments/{saved['id']}").json()['japanese']=='今日'
+
+
+def test_anki_repeated_ruby_uses_distinct_timestamps():
+    from app.main import anki_rows
+    from app.timing import map_tokens
+    text='今日[きょう]は今日[きょう]'
+    timing=map_tokens(text,[{'text':'今日','start_time':0,'end_time':.4},
+        {'text':'は','start_time':.4,'end_time':.6},{'text':'今日','start_time':.6,'end_time':1}],0,2)
+    rows=anki_rows('p',[{'japanese':text,'vietnamese':'','start':0,'end':2,'timing':timing,'alignment_status':'aligned'}])
+    assert [(r[4],r[5]) for r in rows]==[(0,.4),(.6,1)]

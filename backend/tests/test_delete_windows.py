@@ -43,3 +43,29 @@ def test_delete_returns_while_video_file_is_locked():
         time.sleep(.1)
     assert client.get(f'/api/deletions/{pid}').json()['state'] == 'done'
     assert not video.exists()
+
+
+def test_terminate_tree_stops_windows_launcher_children(tmp_path):
+    import subprocess
+    import sys
+    pidfile=tmp_path/'child.pid'
+    parent=subprocess.Popen([sys.executable,'-c',
+        'import subprocess,sys,time,pathlib; p=subprocess.Popen([sys.executable,"-c","import time; time.sleep(60)"]); pathlib.Path(sys.argv[1]).write_text(str(p.pid)); time.sleep(60)',str(pidfile)])
+    try:
+        for _ in range(100):
+            if pidfile.exists():break
+            time.sleep(.05)
+        child=int(pidfile.read_text())
+        main.terminate_tree(parent)
+        parent.wait(timeout=10)
+        kernel=ctypes.WinDLL('kernel32',use_last_error=True)
+        kernel.OpenProcess.argtypes=[ctypes.c_uint32,ctypes.c_int,ctypes.c_uint32]
+        kernel.OpenProcess.restype=ctypes.c_void_p
+        kernel.WaitForSingleObject.argtypes=[ctypes.c_void_p,ctypes.c_uint32]
+        kernel.CloseHandle.argtypes=[ctypes.c_void_p]
+        handle=kernel.OpenProcess(0x100000,False,child)
+        if handle:
+            try:assert kernel.WaitForSingleObject(handle,5000)==0
+            finally:kernel.CloseHandle(handle)
+    finally:
+        if parent.poll() is None:main.terminate_tree(parent)

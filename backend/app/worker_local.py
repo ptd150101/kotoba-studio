@@ -254,7 +254,10 @@ def translate_segments(segments, server=translate, fallback_factory=local_transl
                 errors=set()
                 for j,future in enumerate(futures):
                     try:
-                        segments[indices[j]]['vietnamese']=future.result()
+                        translated=future.result()
+                        if not translated or not translated.strip():
+                            raise ValueError('Translation provider returned empty text')
+                        segments[indices[j]]['vietnamese']=translated
                     except Exception as exc:
                         errors.add(j)
                         server_available=False
@@ -266,7 +269,10 @@ def translate_segments(segments, server=translate, fallback_factory=local_transl
                         if fallback is None:
                             report('translation',83,detail='local-fallback',completed=i,total=len(segments))
                             fallback=fallback_factory()
-                        segments[i]['vietnamese']=fallback(*pair)
+                        translated=fallback(*pair)
+                        if not translated or not translated.strip():
+                            raise ValueError('Fallback returned empty text')
+                        segments[i]['vietnamese']=translated
                     except Exception as exc:
                         segments[i]['flagged']=True
                         if fallback is None:
@@ -374,6 +380,8 @@ def run(request):
         if settings.get('translation','local')!='none':
             save_checkpoint(segments)
             translate_segments(segments,concurrency=max(1,min(4,int(os.environ.get('KOTOBA_TRANSLATION_CONCURRENCY','2')))),checkpoint=save_checkpoint)
+        if settings.get('translation','local')!='none' and any(not s.get('vietnamese') for s in segments):
+            raise RuntimeError('Translation incomplete; retry to resume from checkpoint')
         return {'segments':segments}
     if checkpoint.exists():
         try:
