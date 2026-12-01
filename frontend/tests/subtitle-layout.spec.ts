@@ -53,3 +53,21 @@ test('selected dialogue does not remain on video during silence',async({page})=>
  await page.keyboard.press('End');
  await expect(page.locator('.jp-overlay')).toBeEmpty();
 });
+
+
+test('new upload starts at zero after seeking in another lesson',async({page})=>{
+ await page.goto('/');
+ const upload=async()=>{
+  await page.getByRole('button',{name:'Tạo bài học mới'}).first().click();
+  await page.locator('input[type=file]').setInputFiles(resolve('tests/fixtures/clip.mp4'));
+  await page.getByRole('dialog').getByRole('button',{name:'Tải video lên'}).click();
+  await expect(page.getByRole('slider',{name:'Seek video'})).toBeVisible();
+ };
+ await upload();
+ const seek=page.getByRole('slider',{name:'Seek video'});
+ await seek.fill('1.2');
+ await expect(seek).toHaveValue('1.2');
+ await page.getByRole('button',{name:'Tổng quan'}).click();
+ await upload();
+ await expect(page.getByRole('slider',{name:'Seek video'})).toHaveValue('0');
+});
