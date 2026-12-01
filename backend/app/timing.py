@@ -11,7 +11,7 @@ import unicodedata
 from difflib import SequenceMatcher
 
 RUBY = re.compile(r'([々〆〇ヶ一-龯]+)\[([^\[\]]+)\]')
-PUNCT = set('。、！？!?，, .\n')
+PUNCT = set('。、！？!?，, .\n「」『』（）()【】〈〉《》・：；…—〜～')
 
 
 def plain_with_offsets(ruby: str) -> tuple[str, list[int]]:
@@ -91,6 +91,13 @@ def timing_quality(ruby: str, start: float, end: float, tokens: list[dict]) -> s
         left, right = token.get('char_start'), token.get('char_end')
         if (not isinstance(left, int) or not isinstance(right, int)
                 or left < previous_char or left < 0 or right <= left or right > len(clean)):
+            return 'failed'
+        expected = normalized(clean[left:right])
+        actual = normalized(str(token.get('text', '')))
+        similarity = SequenceMatcher(None, expected, actual).ratio()
+        if not expected or not actual or (token['status'] == 'aligned' and expected != actual):
+            return 'failed'
+        if token['status'] == 'partial' and similarity < .75:
             return 'failed'
         previous_char = right
         covered.update(range(left, right))

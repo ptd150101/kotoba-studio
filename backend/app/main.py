@@ -543,11 +543,24 @@ def realign_segment(pid: str, sid: str):
     worker=os.environ.get('KOTOBA_WORKER')
     if not worker:
         raise HTTPException(503,'AI worker is not configured')
-    audio=ROOT / f'{pid}-{sid}-align.wav'
+    audio=ROOT / f'{pid}-{sid}-{uuid.uuid4().hex}-align.wav'
     cmd=['ffmpeg','-y','-v','error','-i',project['video_path'],'-map',f"0:{project['audio_stream']}"]
     if project['channel'] != 'mix':
         cmd += ['-af',f"pan=mono|c0=c{'0' if project['channel']=='left' else '1'}"]
     cmd += ['-ac','1','-ar','16000','-c:a','pcm_s16le',str(audio)]
+    try:
+        # Share the same GPU slot as processing; capture revisions before waiting.
+        with PROCESS_SLOT:
+            current_project=project_or_404(pid)
+            current_segment=get_segment(pid,sid)
+            if (current_project['video_path'],current_project['audio_stream'],current_project['channel']) != (project['video_path'],project['audio_stream'],project['channel']) or any(current_segment[key] != segment[key] for key in ('japanese','start','end')):
+                raise HTTPException(409,'Lesson or audio changed while waiting to realign')
+            return _realign_locked(pid,sid,project,segment,worker,audio,cmd)
+    finally:
+        audio.unlink(missing_ok=True)
+
+
+def _realign_locked(pid, sid, project, segment, worker, audio, cmd):
     try:
         extracted=subprocess.run(cmd,capture_output=True,text=True,timeout=3600)
         if extracted.returncode:
@@ -560,21 +573,26 @@ def realign_segment(pid: str, sid: str):
             raise HTTPException(502,'Alignment failed: '+result.stderr[-300:])
         timing=json.loads(result.stdout)['timing']
         from .timing import map_tokens, timing_quality
-        if timing and any('char_start' not in t for t in timing):
+        # Canonical unaligned tokens intentionally have no character offsets.
+        if timing and all('status' not in t and 'char_start' not in t and 'char_end' not in t for t in timing):
             timing=map_tokens(segment['japanese'],[{'text':t['text'],'start_time':t['start']-segment['start'],
                 'end_time':t['end']-segment['start']} for t in timing],segment['start'],segment['end'])
         status=timing_quality(segment['japanese'],segment['start'],segment['end'],timing)
         if status == 'failed':
             raise HTTPException(502,'Aligner returned invalid word timestamps')
         with database() as db:
-            db.execute('UPDATE segments SET timing=?,alignment_status=? WHERE project_id=? AND id=?',(json.dumps(timing),status,pid,sid))
+            changed=db.execute('''UPDATE segments SET timing=?,alignment_status=? WHERE project_id=? AND id=?
+                AND japanese=? AND start=? AND end=? AND EXISTS (
+                SELECT 1 FROM projects WHERE id=? AND video_path=? AND audio_stream=? AND channel=?)''',
+                (json.dumps(timing),status,pid,sid,segment['japanese'],segment['start'],segment['end'],
+                 pid,project['video_path'],project['audio_stream'],project['channel']))
+            if changed.rowcount != 1:
+                raise HTTPException(409,'Lesson or audio changed during realign')
         return get_segment(pid,sid)
     except (ValueError,KeyError,json.JSONDecodeError) as exc:
         raise HTTPException(502,'Aligner returned invalid data') from exc
     except subprocess.TimeoutExpired as exc:
         raise HTTPException(504,'Alignment timed out') from exc
-    finally:
-        audio.unlink(missing_ok=True)
 
 @app.delete('/api/projects/{pid}/segments/{sid}', status_code=204)
 def delete_segment(pid: str, sid: str):
@@ -737,7 +755,8 @@ def ass_ruby_events(s, start, end):
         finish=begin+len(match.group(1))
         tokens=[t for t in s['timing'] if t.get('status') in ('aligned','partial') and
                 t.get('char_start',10**9)<finish and t.get('char_end',-1)>begin]
-        if tokens and s.get('alignment_status') not in ('stale','legacy'):
+        from .timing import timing_quality
+        if tokens and s.get('alignment_status') in ('aligned','partial') and timing_quality(s['japanese'],s['start'],s['end'],s['timing']) != 'failed':
             a=min(t['start'] for t in tokens);b=max(t['end'] for t in tokens)
             delay=max(0,round((a-s['start'])*100))
             length=max(1,round((b-a)*100))
@@ -770,7 +789,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         timing=s['timing']
         aligned=[t for t in timing if t.get('status') in ('aligned','partial') and
                  isinstance(t.get('char_start'),int) and isinstance(t.get('char_end'),int)]
-        if aligned and s.get('alignment_status') not in ('stale','legacy'):
+        from .timing import timing_quality
+        if aligned and s.get('alignment_status') in ('aligned','partial') and timing_quality(s['japanese'],s['start'],s['end'],timing) != 'failed':
             pieces=[];cursor=s['start'];position=0;clean=plain(s['japanese'])
             for token in aligned:
                 a,b=token['char_start'],token['char_end']

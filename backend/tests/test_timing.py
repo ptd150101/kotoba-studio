@@ -52,6 +52,19 @@ def test_timing_quality_rejects_nonfinite_reversed_and_out_of_bounds_offsets():
     assert timing_quality('今日[きょう]です。',0,1,list(reversed(good)))=='failed'
     assert timing_quality('今日[きょう]です。',0,1,good[:1])=='partial'
 
+def test_quality_checks_token_text_and_japanese_brackets():
+    from app.timing import normalized
+    assert normalized('「今日」（学校）')=='今日学校'
+    timing=[{'text':'学校','start':0,'end':.3,'char_start':0,'char_end':2,'status':'aligned'}]
+    assert timing_quality('今日。',0,1,timing)=='failed'
+
+def test_failed_alignment_is_static_in_ass():
+    from app.main import make_ass
+    cue={'start':0,'end':1,'japanese':'今日[きょう]。','vietnamese':'Hôm nay',
+         'timing':[{'text':'今日','start':0,'end':.3,'char_start':0,'char_end':2,'status':'aligned'}],
+         'alignment_status':'failed'}
+    assert '\\k' not in make_ass([cue])
+
 def test_partial_mapping_keeps_other_tokens():
     tokens=map_tokens('今日は学校。',[
         {'text':'今日','start_time':0,'end_time':.3},

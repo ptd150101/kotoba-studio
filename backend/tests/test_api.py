@@ -13,6 +13,45 @@ from app.main import app
 
 client = TestClient(app)
 
+def test_realign_rejects_edit_during_worker_inference(monkeypatch):
+    from app import main
+    project=create(); pid=project['id']
+    segment=client.post(f'/api/projects/{pid}/segments',json={
+        'start':0,'end':1,'japanese':'今日[きょう]。'}).json()
+    monkeypatch.setenv('KOTOBA_WORKER','test-worker')
+    original_run=subprocess.run
+    def run(command,*args,**kwargs):
+        if command==['test-worker']:
+            with main.database() as db:
+                db.execute('UPDATE segments SET japanese=? WHERE id=?',('明日[あした]。',segment['id']))
+            return subprocess.CompletedProcess(command,0,stdout='{"timing":[{"text":"今日","start":0,"end":0.4,"char_start":0,"char_end":2,"status":"aligned"}]}')
+        return original_run(command,*args,**kwargs)
+    monkeypatch.setattr(main.subprocess,'run',run)
+    response=client.post(f"/api/projects/{pid}/segments/{segment['id']}/realign")
+    assert response.status_code==409,response.text
+    updated=client.get(f"/api/projects/{pid}/segments/{segment['id']}").json()
+    assert updated['japanese']=='明日[あした]。' and updated['timing']==[]
+
+def test_realign_keeps_canonical_partial_tokens_without_remapping(monkeypatch):
+    from app import main
+    project=create(); pid=project['id']
+    segment=client.post(f'/api/projects/{pid}/segments',json={
+        'start':0,'end':1,'japanese':'今日[きょう]は。'}).json()
+    monkeypatch.setenv('KOTOBA_WORKER','test-worker')
+    original_run=subprocess.run
+    def run(command,*args,**kwargs):
+        if command==['test-worker']:
+            return subprocess.CompletedProcess(command,0,stdout='{"timing":['
+                '{"text":"今日","start":0,"end":0.4,"char_start":0,"char_end":2,"status":"aligned"},'
+                '{"text":"未知","start":0.5,"end":0.7,"status":"unaligned"}]}')
+        return original_run(command,*args,**kwargs)
+    monkeypatch.setattr(main.subprocess,'run',run)
+    response=client.post(f"/api/projects/{pid}/segments/{segment['id']}/realign")
+    assert response.status_code==200,response.text
+    assert response.json()['alignment_status']=='partial'
+    assert response.json()['timing'][0]['char_start']==0
+    assert response.json()['timing'][1]['status']=='unaligned'
+
 def video_bytes():
     output = Path(os.environ['KOTOBA_DATA']) / 'test.mp4'
     subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-y','-f','lavfi','-i','color=c=black:s=320x180:r=25',
