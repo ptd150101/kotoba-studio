@@ -24,6 +24,7 @@ export function renderableTiming(japanese:string,start:number,end:number,timing:
   previous=token.start;
   if(token.status==='unaligned')continue;
   if(!Number.isInteger(token.char_start)||!Number.isInteger(token.char_end)||token.char_start!<cursor||token.char_end!<=token.char_start!||token.char_end!>plain.length)return [];
+  if(token.status==='aligned'&&plain.slice(token.char_start,token.char_end).normalize('NFKC').replace(/[\p{P}\s]/gu,'')!==token.text.normalize('NFKC').replace(/[\p{P}\s]/gu,''))return [];
   cursor=token.char_end!;
  }
  return mapped.filter(t=>t.status==='aligned'||t.status==='partial');

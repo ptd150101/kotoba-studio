@@ -177,8 +177,11 @@ def renderable_timing(ruby: str, start: float, end: float, tokens: list[dict], s
     if status in ('failed', 'stale', 'unaligned'):
         return []
     if status == 'legacy' and tokens:
-        tokens = map_tokens(ruby, [{'text': t['text'], 'start_time': t['start']-start,
-                                    'end_time': t['end']-start} for t in tokens], start, end)
+        try:
+            tokens = map_tokens(ruby, [{'text': t['text'], 'start_time': t['start']-start,
+                                        'end_time': t['end']-start} for t in tokens], start, end)
+        except (KeyError, TypeError, ValueError):
+            return []
     return tokens if timing_quality(ruby, start, end, tokens) in ('aligned', 'partial') else []
 
 
@@ -201,6 +204,8 @@ def trim_duplicate_prefix(previous: list[dict], ruby: str, tokens: list[dict]):
         if count<len(right):
             cut=right[count]['char_start']
         if any(a<cut<b for a,b in [(len(plain_with_offsets(ruby[:m.start()])[0]),len(plain_with_offsets(ruby[:m.start()])[0])+len(m.group(1))) for m in RUBY.finditer(ruby)]):
+            continue
+        if normalized(clean[:right[count-1]['char_end']]) != normalized(''.join(t['text'] for t in right[:count])):
             continue
         if normalized(clean[right[count-1]['char_end']:cut]):
             continue

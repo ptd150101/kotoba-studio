@@ -681,12 +681,74 @@ def cancel_job(pid: str, job_id: str):
         job_update(job_id,'cancelling',row['step'],row['progress'])
     return job_row(job_id)
 
+@contextmanager
+def sample_resources(job_id):
+    stop=threading.Event()
+    samples=[]
+    cpu_samples=[]
+    smi=shutil.which('nvidia-smi')
+    try:
+        import psutil
+    except ImportError:
+        psutil=None
+    def collect():
+        seen={}
+        while not stop.is_set():
+            if smi:
+                try:
+                    result=subprocess.run([smi,'--query-gpu=utilization.gpu,memory.used,memory.total',
+                        '--format=csv,noheader,nounits'],capture_output=True,text=True,timeout=2)
+                    rows=[tuple(float(value.strip()) for value in line.split(',')) for line in result.stdout.splitlines()]
+                    if rows:
+                        samples.append(max(rows,key=lambda row:row[1]))
+                except (OSError,ValueError,subprocess.TimeoutExpired):
+                    pass
+            if psutil:
+                try:
+                    process=RUNNING.get(job_id)
+                    if process:
+                        root=psutil.Process(process.pid)
+                        processes=[root,*root.children(recursive=True)]
+                        cpu=0;ram=0
+                        for proc in processes:
+                            try:
+                                current=seen.setdefault(proc.pid,proc)
+                                cpu+=current.cpu_percent(None)
+                                ram+=current.memory_info().rss
+                            except psutil.Error:
+                                pass
+                        cpu_samples.append((cpu/max(1,psutil.cpu_count() or 1),ram/1024**2))
+                except psutil.Error:
+                    pass
+            stop.wait(2)
+    thread=threading.Thread(target=collect,daemon=True)
+    if smi or psutil:
+        thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        if thread.is_alive():
+            thread.join(timeout=3)
+        metadata={}
+        if samples:
+            metadata.update(gpu_samples=len(samples),gpu_utilization_avg=round(sum(s[0] for s in samples)/len(samples),1),
+                            peak_vram_mb=max(s[1] for s in samples),total_vram_mb=max(s[2] for s in samples))
+        if cpu_samples:
+            metadata.update(cpu_samples=len(cpu_samples),worker_cpu_avg=round(sum(s[0] for s in cpu_samples)/len(cpu_samples),1),
+                            worker_peak_ram_mb=round(max(s[1] for s in cpu_samples),1))
+        if metadata:
+            record_metric(job_id,'resources',0,**metadata)
+
+
 def _process_job(job_id: str, pid: str, request: PipelineRequest, worker: str):
     try:
         with PROCESS_SLOT:
             if job_id in CANCELLED:
                 raise InterruptedError('Cancelled')
-            _process_job_inner(job_id,pid,request,worker)
+            with sample_resources(job_id):
+                _process_job_inner(job_id,pid,request,worker)
+            job_update(job_id,'done','complete',100)
     except InterruptedError:
         job_update(job_id,'cancelled','cancelled',0)
     except Exception as exc:
@@ -740,7 +802,6 @@ def _process_job_inner(job_id: str, pid: str, request: PipelineRequest, worker: 
         audio.with_suffix('.checkpoint.json').unlink(missing_ok=True)
         record_metric(job_id,'saving',(time.perf_counter()-saving_started)*1000)
         record_metric(job_id,'job_total',(time.perf_counter()-job_started)*1000)
-        job_update(job_id,'done','complete',100)
     except (KeyError, ValueError, json.JSONDecodeError) as exc:
         raise HTTPException(502, 'AI worker returned invalid segments') from exc
 

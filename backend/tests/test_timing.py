@@ -102,3 +102,11 @@ def test_partial_overlap_prefix_trim_requires_matching_time_and_keeps_ruby():
     assert text=='を勉強[べんきょう]' and tokens[0]['char_start']==0
     shifted=[{**t,'start':t['start']+1,'end':t['end']+1} for t in current]
     assert trim_duplicate_prefix(previous,source,shifted)==(source,shifted)
+
+
+def test_overlap_trim_does_not_delete_uncovered_spoken_text():
+    from app.timing import trim_duplicate_prefix
+    old=map_tokens('今日学校',[{'text':'今日','start_time':0,'end_time':.4},{'text':'学校','start_time':.5,'end_time':1}],0,1)
+    text='今日も学校です'
+    new=map_tokens(text,[{'text':'今日','start_time':0,'end_time':.4},{'text':'学校','start_time':.5,'end_time':1},{'text':'です','start_time':1,'end_time':1.5}],0,2)
+    assert trim_duplicate_prefix(old,text,new)==(text,new)
