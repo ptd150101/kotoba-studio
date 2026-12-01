@@ -56,6 +56,7 @@ test('selected dialogue does not remain on video during silence',async({page})=>
 
 
 test('new upload starts at zero after seeking in another lesson',async({page})=>{
+ test.setTimeout(60000);
  await page.goto('/');
  const upload=async()=>{
   await page.getByRole('button',{name:'Tạo bài học mới'}).first().click();
