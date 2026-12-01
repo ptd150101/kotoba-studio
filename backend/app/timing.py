@@ -29,7 +29,7 @@ def plain_with_offsets(ruby: str) -> tuple[str, list[int]]:
 
 
 def normalized(text: str) -> str:
-    return ''.join(c for c in unicodedata.normalize('NFKC', text) if c not in PUNCT and not c.isspace())
+    return ''.join(c for c in unicodedata.normalize('NFKC', text) if not unicodedata.category(c).startswith('P') and not c.isspace())
 
 
 def map_tokens(ruby: str, raw: list[dict], offset: float, audio_end: float) -> list[dict]:
@@ -68,7 +68,7 @@ def map_tokens(ruby: str, raw: list[dict], offset: float, audio_end: float) -> l
 def timing_quality(ruby: str, start: float, end: float, tokens: list[dict]) -> str:
     """Reject unsafe timing and distinguish partial text coverage from valid alignment."""
     clean, _ = plain_with_offsets(ruby)
-    if not tokens:
+    if not math.isfinite(start) or not math.isfinite(end) or end <= start or not tokens:
         return 'failed'
     previous_start = start
     previous_end = start
@@ -91,6 +91,12 @@ def timing_quality(ruby: str, start: float, end: float, tokens: list[dict]) -> s
         left, right = token.get('char_start'), token.get('char_end')
         if (not isinstance(left, int) or not isinstance(right, int)
                 or left < previous_char or left < 0 or right <= left or right > len(clean)):
+            return 'failed'
+        expected = normalized(clean[left:right])
+        actual = normalized(str(token.get('text', '')))
+        if not actual or (token.get('status') == 'aligned' and actual != expected):
+            return 'failed'
+        if token.get('status') == 'partial' and SequenceMatcher(None, actual, expected).ratio() < .75:
             return 'failed'
         previous_char = right
         covered.update(range(left, right))
@@ -165,3 +171,49 @@ def deduplicate_overlap(segments: list[dict]) -> list[dict]:
         elif len([t for t in segment['timing'] if t.get('status')=='aligned']) > len([t for t in duplicate['timing'] if t.get('status')=='aligned']):
             result[result.index(duplicate)] = segment
     return sorted(result,key=lambda s:s['start'])
+
+
+def renderable_timing(ruby: str, start: float, end: float, tokens: list[dict], status: str) -> list[dict]:
+    if status in ('failed', 'stale', 'unaligned'):
+        return []
+    if status == 'legacy' and tokens:
+        try:
+            tokens = map_tokens(ruby, [{'text': t['text'], 'start_time': t['start']-start,
+                                        'end_time': t['end']-start} for t in tokens], start, end)
+        except (KeyError, TypeError, ValueError):
+            return []
+    return tokens if timing_quality(ruby, start, end, tokens) in ('aligned', 'partial') else []
+
+
+def trim_duplicate_prefix(previous: list[dict], ruby: str, tokens: list[dict]):
+    """Trim only an exactly repeated, time-overlapping prefix on a safe Ruby boundary."""
+    clean, ends=plain_with_offsets(ruby)
+    left=[t for t in previous if t.get('status')=='aligned']
+    right=[t for t in tokens if t.get('status')=='aligned']
+    if not left or not right or right[0]['char_start']!=0:
+        return ruby,tokens
+    def same(a,b):
+        overlap=min(a['end'],b['end'])-max(a['start'],b['start'])
+        return normalized(a['text'])==normalized(b['text']) and overlap>.5*min(a['end']-a['start'],b['end']-b['start'])
+    for count in range(min(len(left),len(right)),0,-1):
+        if not all(same(a,b) for a,b in zip(left[-count:],right[:count])):
+            continue
+        cut=right[count-1]['char_end']
+        if any(t.get('status')!='aligned' and t['start']<right[count-1]['end'] for t in tokens):
+            continue
+        if count<len(right):
+            cut=right[count]['char_start']
+        if any(a<cut<b for a,b in [(len(plain_with_offsets(ruby[:m.start()])[0]),len(plain_with_offsets(ruby[:m.start()])[0])+len(m.group(1))) for m in RUBY.finditer(ruby)]):
+            continue
+        if normalized(clean[:right[count-1]['char_end']]) != normalized(''.join(t['text'] for t in right[:count])):
+            continue
+        if normalized(clean[right[count-1]['char_end']:cut]):
+            continue
+        if count==len(right) and normalized(clean[cut:]):
+            continue
+        if count==len(right):
+            return '',[]
+        retained=[{**t,'char_start':t['char_start']-cut,'char_end':t['char_end']-cut}
+                  if 'char_start' in t else t for t in tokens if t not in right[:count]]
+        return ruby[ends[cut-1]:],retained
+    return ruby,tokens

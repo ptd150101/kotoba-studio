@@ -12,6 +12,8 @@ import sys
 import tempfile
 import wave
 import time
+import hashlib
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -138,6 +140,8 @@ def diarize(path, mode, audio):
             raise RuntimeError('Accept the pyannote model terms and set HF_TOKEN')
         model_id=str(MODEL_ROOT / 'pyannote') if (MODEL_ROOT / 'pyannote').exists() else 'pyannote/speaker-diarization-community-1'
         pipeline=Pipeline.from_pretrained(model_id,token=token)
+        if torch.cuda.is_available():
+            pipeline.to(torch.device('cuda'))
         output=pipeline(str(path))
         turns=[(float(t.start),float(t.end),str(spk)) for t,spk in output.speaker_diarization]
         del pipeline;gc.collect()
@@ -227,43 +231,117 @@ def local_translator():
     def infer(text,context):
         prompt='Translate the following Japanese text into Vietnamese. Only output the translated result without explanation:\n'+text
         if context:prompt='Previous sentence for context: '+context+'\n'+prompt
-        inputs=tokenizer.apply_chat_template([{'role':'user','content':prompt}],add_generation_prompt=True,return_tensors='pt').to(model.device)
+        inputs=tokenizer.apply_chat_template([{'role':'user','content':prompt}],add_generation_prompt=True,return_tensors='pt',return_dict=True).to(model.device)
         with torch.inference_mode():
             output=model.generate(**inputs,max_new_tokens=300,do_sample=False)
         return tokenizer.decode(output[0][inputs['input_ids'].shape[-1]:],skip_special_tokens=True).strip()
     return infer
 
-def translate_segments(segments, server=translate, fallback_factory=local_translator):
+def translate_segments(segments, server=translate, fallback_factory=local_translator, concurrency=1, checkpoint=None):
     fallback=None
     server_available=True
-    previous=''
+    texts=[clean_ruby(s['japanese']) for s in segments]
     started=time.perf_counter()
+    last_save=started
     report('translation',83,total=len(segments),detail='hy-server')
-    for i,s in enumerate(segments):
-        clean=clean_ruby(s['japanese'])
-        try:
-            if server_available:
-                try:
-                    s['vietnamese']=server(clean,previous)
-                except Exception as server_exc:
-                    server_available=False
-                    print(f'Hy-MT3 server unavailable, loading local fallback: {server_exc}',file=sys.stderr)
-                    report('translation',83,detail='local-fallback',completed=i,total=len(segments))
+    try:
+        with ThreadPoolExecutor(max_workers=concurrency) as pool:
+            for offset in range(0,len(segments),concurrency):
+                indices=[i for i in range(offset,min(len(segments),offset+concurrency)) if not segments[i].get('vietnamese')]
+                inputs=[(texts[i],texts[i-1] if i else '') for i in indices]
+                futures=[pool.submit(server,*pair) for pair in inputs] if server_available else []
+                # Drain the complete wave before allocating a fallback model.
+                errors=set()
+                for j,future in enumerate(futures):
                     try:
-                        fallback=fallback_factory()
-                    except Exception as load_exc:
-                        raise RuntimeError(f'Both translation providers are unavailable; local model failed to load: {load_exc}') from load_exc
-                    s['vietnamese']=fallback(clean,previous)
-            else:
-                s['vietnamese']=fallback(clean,previous)
+                        segments[indices[j]]['vietnamese']=future.result()
+                    except Exception as exc:
+                        errors.add(j)
+                        server_available=False
+                        print(f'Hy-MT3 server unavailable: {exc}',file=sys.stderr)
+                for j,(i,pair) in enumerate(zip(indices,inputs)):
+                    if futures and j not in errors:
+                        continue
+                    try:
+                        if fallback is None:
+                            report('translation',83,detail='local-fallback',completed=i,total=len(segments))
+                            fallback=fallback_factory()
+                        segments[i]['vietnamese']=fallback(*pair)
+                    except Exception as exc:
+                        segments[i]['flagged']=True
+                        if fallback is None:
+                            raise RuntimeError('Translation stopped because neither provider is available') from exc
+                        print(f'Translation failed on line {i}: {exc}',file=sys.stderr)
+                if checkpoint and time.perf_counter()-last_save>=5:
+                    checkpoint(segments)
+                    last_save=time.perf_counter()
+                done=min(offset+concurrency,len(segments))
+                report('translation',83+round(6*done/max(1,len(segments))),done,len(segments),detail='local-fallback' if fallback else 'hy-server')
+    finally:
+        if checkpoint:
+            checkpoint(segments)
+    metric_since('translation',started,segment_count=len(segments),provider='local-fallback' if fallback else 'hy-server',concurrency=concurrency)
+
+
+def checkpoint_key(path, settings):
+    digest=hashlib.sha256()
+    stat=path.stat()
+    digest.update(json.dumps([str(path),stat.st_size,stat.st_mtime_ns,settings,
+                             os.environ.get('KOTOBA_TRANSLATION_URL'),os.environ.get('KOTOBA_TRANSLATION_MODEL')],
+                            sort_keys=True).encode())
+    for source in (Path(__file__),Path(__file__).with_name('timing.py')):
+        digest.update(source.read_bytes())
+    for model in sorted(MODEL_ROOT.rglob('*')):
+        if model.is_file():
+            stat=model.stat()
+            digest.update(str((str(model.relative_to(MODEL_ROOT)),stat.st_size,stat.st_mtime_ns)).encode())
+    return digest.hexdigest()
+
+
+def write_checkpoint(path, key, segments):
+    temporary=path.with_suffix('.partial.json')
+    try:
+        temporary.write_text(json.dumps({'key':key,'segments':segments},ensure_ascii=False,allow_nan=False),encoding='utf-8')
+        os.replace(temporary,path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def inference_batches(items, infer, batch_size, *, on_error=None):
+    """Keep output order; reduce the batch after OOM, isolate alignment failures."""
+    import torch
+    index = 0
+    size = max(1,batch_size)
+    while index < len(items):
+        batch = items[index:index+size]
+        oom = False
+        try:
+            results = infer(batch)
+            if len(results) != len(batch):
+                raise ValueError('Inference result count differs from input count')
+        except torch.cuda.OutOfMemoryError:
+            if len(batch) == 1:
+                raise
+            oom = True
         except Exception as exc:
-            print(f'Translation failed on line {i}: {exc}',file=sys.stderr)
-            s['flagged']=True
-            if not server_available and fallback is None:
-                raise RuntimeError('Translation stopped because neither provider is available') from exc
-        previous=clean
-        report('translation',83+round(6*(i+1)/max(1,len(segments))),i+1,len(segments),detail='local-fallback' if fallback else 'hy-server')
-    metric_since('translation',started,segment_count=len(segments),provider='local-fallback' if fallback else 'hy-server')
+            if len(batch) > 1 and on_error:
+                size = 1
+                continue
+            if on_error is None:
+                raise
+            results = [on_error(batch[0],exc)]
+        if oom:
+            gc.collect()
+            torch.cuda.empty_cache()
+            size = max(1,len(batch)//2)
+            continue
+        yield from zip(batch,results)
+        index += len(batch)
+
+
+def batch_size(name, default=2):
+    return max(1,min(8,int(os.environ.get(name,str(default)))))
+
 
 def run(request):
     started=time.perf_counter()
@@ -281,14 +359,30 @@ def run(request):
         text=clean_ruby(request['japanese'])
         start=float(request['start']);end=float(request['end'])
         with tempfile.TemporaryDirectory() as temporary:
-            chunk=Path(temporary)/'line.wav'
-            write_wav(chunk,audio[round(start*RATE):round(end*RATE)])
+            chunk=(audio[round(start*RATE):round(end*RATE)],RATE)
             model_id=str(MODEL_ROOT / 'qwen-aligner') if (MODEL_ROOT / 'qwen-aligner').exists() else 'Qwen/Qwen3-ForcedAligner-0.6B'
             aligner=Qwen3ForcedAligner.from_pretrained(model_id,dtype=torch.float16,device_map='cuda:0')
-            aligned=aligner.align(audio=str(chunk),text=text,language='Japanese')[0]
+            aligned=aligner.align(audio=chunk,text=text,language='Japanese')[0]
             from .timing import map_tokens
             words=[{'text':word.text,'start_time':word.start_time,'end_time':word.end_time} for word in aligned]
             return {'timing':map_tokens(request['japanese'],words,start,end)}
+    checkpoint=path.with_suffix('.checkpoint.json')
+    key=checkpoint_key(path,settings)
+    def save_checkpoint(segments):
+        write_checkpoint(checkpoint,key,segments)
+    def finish(segments):
+        if settings.get('translation','local')!='none':
+            save_checkpoint(segments)
+            translate_segments(segments,concurrency=max(1,min(4,int(os.environ.get('KOTOBA_TRANSLATION_CONCURRENCY','2')))),checkpoint=save_checkpoint)
+        return {'segments':segments}
+    if checkpoint.exists():
+        try:
+            saved=json.loads(checkpoint.read_text(encoding='utf-8'))
+        except (OSError,ValueError):
+            saved={}
+        if isinstance(saved,dict) and saved.get('key')==key and isinstance(saved.get('segments'),list):
+            report('translation',83,total=len(saved['segments']),detail='checkpoint-resume')
+            return finish(saved['segments'])
     duration=len(audio)/RATE
     report('vad',21,detail=settings.get('vad','firered'))
     started=time.perf_counter()
@@ -312,53 +406,70 @@ def run(request):
     metric_since('asr_load',started)
     report('asr',42,total=len(windows))
     asr_started=time.perf_counter()
-    from .timing import map_tokens, split_aligned, deduplicate_overlap, timing_quality
+    from .timing import map_tokens, split_aligned, deduplicate_overlap, timing_quality, trim_duplicate_prefix
     candidates=[]
-    with tempfile.TemporaryDirectory() as temporary:
-        asr_started=time.perf_counter()
-        for i,(start,end) in enumerate(windows):
-            report('asr',42+round(27*i/len(windows)),i,len(windows))
-            chunk=Path(temporary)/f'candidate-{i}.wav'
-            write_wav(chunk,audio[round(start*RATE):round(end*RATE)])
-            japanese=model.transcribe(audio=str(chunk))[0].text.strip()
-            if japanese:
-                candidates.append((start,end,japanese,i))
-            report('asr',42+round(27*(i+1)/len(windows)),i+1,len(windows))
-        del model;gc.collect()
-        metric_since('asr',asr_started,chunk_count=len(windows),segment_count=len(candidates))
-        if torch.cuda.is_available():torch.cuda.empty_cache()
-        report('aligner-model',70,detail='Loading forced aligner')
-        aligner_id=str(MODEL_ROOT / 'qwen-aligner') if (MODEL_ROOT / 'qwen-aligner').exists() else 'Qwen/Qwen3-ForcedAligner-0.6B'
-        started=time.perf_counter()
-        aligner=Qwen3ForcedAligner.from_pretrained(aligner_id,dtype=torch.float16,device_map='cuda:0')
-        metric_since('alignment_load',started)
-        report('alignment',72,total=len(candidates))
-        alignment_started=time.perf_counter()
-        segments=[]
-        for i,(start,end,japanese,window_index) in enumerate(candidates):
-            chunk=Path(temporary)/f'candidate-{window_index}.wav'
-            try:
-                aligned=aligner.align(audio=str(chunk),text=clean_ruby(japanese),language='Japanese')[0]
-                words=[{'text':w.text,'start_time':w.start_time,'end_time':w.end_time} for w in aligned]
-                timing=map_tokens(japanese,words,start,end)
-                parts=split_aligned(japanese,start,end,timing)
-            except Exception as exc:
-                print(f'Align failed on chunk {i}: {exc}',file=sys.stderr)
-                parts=[{'start':start,'end':end,'japanese':japanese,'timing':[],'flagged':True}]
-            for part in parts:
-                part['vietnamese']=''
-                part['speaker']=speaker_for(turns,part['start'],part['end']) if show_speaker else ''
-                part['flagged']=part['flagged'] or limit_hit or (window_index>0 and start<windows[window_index-1][1])
-                part['alignment_status']=timing_quality(part['japanese'],part['start'],part['end'],part['timing'])
-                segments.append(part)
-            report('alignment',72+round(10*(i+1)/max(1,len(candidates))),i+1,len(candidates))
-        del aligner;gc.collect()
-        metric_since('alignment',alignment_started,segment_count=len(segments))
-        if torch.cuda.is_available():torch.cuda.empty_cache()
+    asr_batch=batch_size('KOTOBA_ASR_BATCH')
+    align_batch=batch_size('KOTOBA_ALIGN_BATCH')
+    indexed=list(enumerate(windows))
+    def wave_for(start,end):
+        return (audio[round(start*RATE):round(end*RATE)],RATE)
+    def transcribe_batch(batch):
+        return model.transcribe(audio=[wave_for(*window) for _,window in batch])
+    for done,((i,(start,end)),result) in enumerate(inference_batches(indexed,transcribe_batch,asr_batch),1):
+        japanese=result.text.strip()
+        if japanese:
+            candidates.append((start,end,japanese,i))
+        report('asr',42+round(27*done/len(windows)),done,len(windows))
+    del model;gc.collect()
+    metric_since('asr',asr_started,chunk_count=len(windows),segment_count=len(candidates),requested_batch_size=asr_batch)
+    if torch.cuda.is_available():torch.cuda.empty_cache()
+    report('aligner-model',70,detail='Loading forced aligner')
+    aligner_id=str(MODEL_ROOT / 'qwen-aligner') if (MODEL_ROOT / 'qwen-aligner').exists() else 'Qwen/Qwen3-ForcedAligner-0.6B'
+    started=time.perf_counter()
+    aligner=Qwen3ForcedAligner.from_pretrained(aligner_id,dtype=torch.float16,device_map='cuda:0')
+    metric_since('alignment_load',started)
+    report('alignment',72,total=len(candidates))
+    alignment_started=time.perf_counter()
+    segments=[]
+    previous_timing=[]
+    previous_end=-1
+    def align_batch_fn(batch):
+        return aligner.align(audio=[wave_for(a,b) for a,b,_,_ in batch],
+                             text=[clean_ruby(jp) for _,_,jp,_ in batch],
+                             language=['Japanese']*len(batch))
+    def align_error(candidate,exc):
+        print(f'Align failed on chunk {candidate[3]}: {exc}',file=sys.stderr)
+        return None
+    for done,((start,end,japanese,window_index),aligned) in enumerate(
+            inference_batches(candidates,align_batch_fn,align_batch,on_error=align_error),1):
+        try:
+            if aligned is None:
+                raise ValueError('No alignment returned')
+            words=[{'text':w.text,'start_time':w.start_time,'end_time':w.end_time} for w in aligned]
+            timing=map_tokens(japanese,words,start,end)
+            original_timing=timing
+            if start < previous_end:
+                japanese,timing=trim_duplicate_prefix(previous_timing,japanese,timing)
+            previous_timing,previous_end=original_timing,end
+            parts=split_aligned(japanese,start,end,timing) if japanese else []
+        except Exception as exc:
+            print(f'Align failed on chunk {window_index}: {exc}',file=sys.stderr)
+            parts=[{'start':start,'end':end,'japanese':japanese,'timing':[],'flagged':True}]
+        for part in parts:
+            part['vietnamese']=''
+            part['speaker']=speaker_for(turns,part['start'],part['end']) if show_speaker else ''
+            part['flagged']=part['flagged'] or limit_hit or (window_index>0 and start<windows[window_index-1][1])
+            part['alignment_status']=timing_quality(part['japanese'],part['start'],part['end'],part['timing'])
+            if part['alignment_status']=='failed':
+                part['timing']=[]
+                part['flagged']=True
+            segments.append(part)
+        report('alignment',72+round(10*done/max(1,len(candidates))),done,len(candidates))
+    del aligner;gc.collect()
+    metric_since('alignment',alignment_started,segment_count=len(segments),requested_batch_size=align_batch)
+    if torch.cuda.is_available():torch.cuda.empty_cache()
     segments=deduplicate_overlap(segments)
-    if settings.get('translation','local')!='none':
-        translate_segments(segments)
-    return {'segments':segments}
+    return finish(segments)
 
 if __name__=='__main__':
     try:print(json.dumps(run(json.load(sys.stdin)),ensure_ascii=False))

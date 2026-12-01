@@ -13,3 +13,19 @@ export function withLegacyOffsets(japanese:string,timing:KaraokeTiming[]):Karaok
   return {...token,char_start:at,char_end:cursor,status:'aligned'};
  });
 }
+
+export function renderableTiming(japanese:string,start:number,end:number,timing:KaraokeTiming[],status?:string):KaraokeTiming[]{
+ if(status==='failed'||status==='stale'||status==='unaligned')return [];
+ const plain=japanese.replace(/([々〆〇ヶ一-龯]+)\[[^\[\]]+\]/g,'$1');
+ const mapped=withLegacyOffsets(japanese,timing);
+ let previous=start-.1,cursor=0;
+ for(const token of mapped){
+  if(!Number.isFinite(token.start)||!Number.isFinite(token.end)||token.start<start-.1||token.end>end+.1||token.end<=token.start||token.start<previous-.01)return [];
+  previous=token.start;
+  if(token.status==='unaligned')continue;
+  if(!Number.isInteger(token.char_start)||!Number.isInteger(token.char_end)||token.char_start!<cursor||token.char_end!<=token.char_start!||token.char_end!>plain.length)return [];
+  if(token.status==='aligned'&&plain.slice(token.char_start,token.char_end).normalize('NFKC').replace(/[\p{P}\s]/gu,'')!==token.text.normalize('NFKC').replace(/[\p{P}\s]/gu,''))return [];
+  cursor=token.char_end!;
+ }
+ return mapped.filter(t=>t.status==='aligned'||t.status==='partial');
+}

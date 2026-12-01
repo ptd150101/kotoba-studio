@@ -80,3 +80,33 @@ def test_ass_uses_offsets_and_ruby_timing_when_available():
                    'timing':tokens,'alignment_status':'aligned'}])
     assert ass.count('\\k')>=4
     assert 'きょう' in ass and '晴' in ass
+
+
+def test_renderable_timing_rejects_failed_and_mismatched_text():
+    from app.timing import renderable_timing
+    tokens = map_tokens('今日', [{'text':'今日','start_time':0,'end_time':.5}],0,1)
+    assert timing_quality('今日',0,1,[{**tokens[0],'text':'学校'}]) == 'failed'
+    assert renderable_timing('今日',0,1,tokens,'failed') == []
+    assert renderable_timing('今日',0,1,tokens,'aligned') == tokens
+    assert timing_quality('「今日」',0,1,map_tokens('「今日」',[{'text':'今日','start_time':0,'end_time':.5}],0,1)) == 'aligned'
+
+
+def test_partial_overlap_prefix_trim_requires_matching_time_and_keeps_ruby():
+    from app.timing import trim_duplicate_prefix
+    previous=map_tokens('今日[きょう]日本語[にほんご]',[
+      {'text':'今日','start_time':0,'end_time':.5},{'text':'日本語','start_time':.5,'end_time':1}],0,1)
+    source='日本語[にほんご]を勉強[べんきょう]'
+    current=map_tokens(source,[{'text':'日本語','start_time':0,'end_time':.5},
+        {'text':'を','start_time':.5,'end_time':.6},{'text':'勉強','start_time':.6,'end_time':1}],.5,1.5)
+    text,tokens=trim_duplicate_prefix(previous,source,current)
+    assert text=='を勉強[べんきょう]' and tokens[0]['char_start']==0
+    shifted=[{**t,'start':t['start']+1,'end':t['end']+1} for t in current]
+    assert trim_duplicate_prefix(previous,source,shifted)==(source,shifted)
+
+
+def test_overlap_trim_does_not_delete_uncovered_spoken_text():
+    from app.timing import trim_duplicate_prefix
+    old=map_tokens('今日学校',[{'text':'今日','start_time':0,'end_time':.4},{'text':'学校','start_time':.5,'end_time':1}],0,1)
+    text='今日も学校です'
+    new=map_tokens(text,[{'text':'今日','start_time':0,'end_time':.4},{'text':'学校','start_time':.5,'end_time':1},{'text':'です','start_time':1,'end_time':1.5}],0,2)
+    assert trim_duplicate_prefix(old,text,new)==(text,new)
