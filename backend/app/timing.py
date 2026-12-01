@@ -166,7 +166,8 @@ def deduplicate_overlap(segments: list[dict]) -> list[dict]:
     result=[]
     for segment in sorted(segments,key=lambda s:(s['start'],s['end'])):
         text=normalized(plain_with_offsets(segment['japanese'])[0])
-        duplicate=next((old for old in result[-4:] if text and text==normalized(plain_with_offsets(old['japanese'])[0])
+        duplicate=next((old for old in result[-4:] if text and segment.get('speaker','')==old.get('speaker','')
+                        and text==normalized(plain_with_offsets(old['japanese'])[0])
                         and min(segment['end'],old['end'])-max(segment['start'],old['start'])
                         > .6*min(segment['end']-segment['start'],old['end']-old['start'])),None)
         if duplicate is None:

@@ -30,6 +30,12 @@ def test_dedup_requires_time_overlap_not_just_repeated_text():
         return {'start':a,'end':b,'japanese':'はい。','timing':[]}
     assert len(deduplicate_overlap([cue(0,1),cue(.1,1.1),cue(2,3)]))==2
 
+def test_overlapping_identical_words_from_two_speakers_are_preserved():
+    def cue(speaker):
+        return {'start':0,'end':.8,'japanese':'はい。','speaker':speaker,'timing':[]}
+    assert len(deduplicate_overlap([cue('Speaker 1'),cue('Speaker 2')]))==2
+    assert len(deduplicate_overlap([cue('Speaker 1'),cue('Speaker 1')]))==1
+
 
 def test_ruby_offsets_keep_complete_annotation():
     assert plain_with_offsets('日本語[にほんご]です')[0]=='日本語です'
