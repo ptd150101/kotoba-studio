@@ -51,7 +51,7 @@ with database() as db:
     db.execute("""CREATE TABLE IF NOT EXISTS segments (
       id TEXT PRIMARY KEY, project_id TEXT NOT NULL, start REAL NOT NULL, end REAL NOT NULL,
       japanese TEXT NOT NULL, vietnamese TEXT DEFAULT '', speaker TEXT DEFAULT '',
-      timing TEXT DEFAULT '[]', flagged INTEGER DEFAULT 0,
+      timing TEXT DEFAULT '[]',
       FOREIGN KEY(project_id) REFERENCES projects(id))""")
     segment_columns = {row['name'] for row in db.execute('PRAGMA table_info(segments)')}
     if 'alignment_status' not in segment_columns:
@@ -218,7 +218,7 @@ def serialize_project(row):
 def serialize_segment(row):
     result = dict(row)
     result['timing'] = json.loads(result['timing'])
-    result['flagged'] = bool(result['flagged'])
+    result.pop('flagged', None)  # Older databases may still have this retired column.
     if result['alignment_status'] == 'legacy' and not result['timing']:
         result['alignment_status'] = 'unaligned'
     return result
@@ -231,7 +231,6 @@ class SegmentInput(BaseModel):
     speaker: str = Field(default='', max_length=80)
     timing: list[dict] = Field(default_factory=list)
     alignment_status: Literal['legacy','unaligned','aligned','partial','stale','failed'] = 'legacy'
-    flagged: bool = False
 
 class Selection(BaseModel):
     audio_stream: int = Field(ge=0)
@@ -463,7 +462,7 @@ def choose_audio(pid: str, selection: Selection):
         require_idle_project(db,pid)
         db.execute('UPDATE projects SET audio_stream=?,channel=? WHERE id=?', (selection.audio_stream, selection.channel, pid))
         if selection.audio_stream != project['audio_stream'] or selection.channel != project['channel']:
-            db.execute("UPDATE segments SET timing='[]',alignment_status='stale',flagged=1 WHERE project_id=?",(pid,))
+            db.execute("UPDATE segments SET timing='[]',alignment_status='stale' WHERE project_id=?",(pid,))
     return serialize_project(project_or_404(pid))
 
 @app.get('/api/projects/{pid}/video')
@@ -557,8 +556,8 @@ def add_segment(pid: str, segment: SegmentInput):
         raise HTTPException(422,'Timing must contain finite values') from exc
     with database() as db:
         require_idle_project(db,pid)
-        db.execute('INSERT INTO segments(id,project_id,start,end,japanese,vietnamese,speaker,timing,flagged) VALUES(?,?,?,?,?,?,?,?,?)',
-            (sid,pid,segment.start,segment.end,segment.japanese,segment.vietnamese,segment.speaker,json.dumps(segment.timing),int(segment.flagged)))
+        db.execute('INSERT INTO segments(id,project_id,start,end,japanese,vietnamese,speaker,timing) VALUES(?,?,?,?,?,?,?,?)',
+            (sid,pid,segment.start,segment.end,segment.japanese,segment.vietnamese,segment.speaker,json.dumps(segment.timing)))
     return get_segment(pid,sid)
 
 @app.get('/api/projects/{pid}/segments/{sid}')
@@ -580,8 +579,8 @@ def update_segment(pid: str, sid: str, segment: SegmentInput):
     status = 'stale' if changed else old['alignment_status']
     with database() as db:
         require_idle_project(db,pid)
-        db.execute('UPDATE segments SET start=?,end=?,japanese=?,vietnamese=?,speaker=?,timing=?,alignment_status=?,flagged=? WHERE project_id=? AND id=?',
-            (segment.start,segment.end,segment.japanese,segment.vietnamese,segment.speaker,json.dumps(timing),status,int(segment.flagged or changed),pid,sid))
+        db.execute('UPDATE segments SET start=?,end=?,japanese=?,vietnamese=?,speaker=?,timing=?,alignment_status=? WHERE project_id=? AND id=?',
+            (segment.start,segment.end,segment.japanese,segment.vietnamese,segment.speaker,json.dumps(timing),status,pid,sid))
     return get_segment(pid,sid)
 
 def cached_audio(project, job_id=None):
@@ -655,10 +654,10 @@ def _realign_segment(pid: str, sid: str):
         if status == 'failed':
             raise HTTPException(502,'Aligner returned invalid word timestamps')
         with database() as db:
-            changed = db.execute("""UPDATE segments SET timing=?,alignment_status=?,flagged=CASE WHEN ?='partial' THEN 1 ELSE flagged END
+            changed = db.execute("""UPDATE segments SET timing=?,alignment_status=?
                 WHERE project_id=? AND id=? AND japanese=? AND start=? AND end=?
                 AND EXISTS (SELECT 1 FROM projects WHERE id=? AND audio_stream=? AND channel=?)""",
-                (json.dumps(timing),status,status,pid,sid,segment['japanese'],segment['start'],segment['end'],
+                (json.dumps(timing),status,pid,sid,segment['japanese'],segment['start'],segment['end'],
                  pid,project['audio_stream'],project['channel']))
             if changed.rowcount != 1:
                 raise HTTPException(409, 'Subtitle or audio changed during alignment')
@@ -836,16 +835,11 @@ def _process_job_inner(job_id: str, pid: str, request: PipelineRequest, worker: 
         for segment in validated:
             if segment.end <= segment.start or (project['duration'] and segment.end > project['duration'] + .1):
                 raise HTTPException(502, 'AI worker returned out-of-range timestamps')
-            # Route malformed ruby and missing translation to review, without dropping the line.
-            malformed = segment.japanese.count('[') != segment.japanese.count(']') or bool(re.search(r'\[\s*\]', segment.japanese))
-            missing_translation = request.translation != 'none' and not segment.vietnamese.strip()
             quality=timing_quality(segment.japanese,segment.start,segment.end,segment.timing)
             if segment.alignment_status not in ('legacy','stale'):
                 segment.alignment_status=quality
-            incomplete_timing = quality != 'aligned'
             if quality=='failed' and segment.alignment_status not in ('legacy','stale'):
                 segment.timing=[]
-            segment.flagged = segment.flagged or malformed or missing_translation or incomplete_timing
         with database() as db:
             if job_id in CANCELLED:
                 raise InterruptedError('Cancelled')
@@ -854,8 +848,8 @@ def _process_job_inner(job_id: str, pid: str, request: PipelineRequest, worker: 
                 raise HTTPException(409,'Audio changed during processing')
             db.execute('DELETE FROM segments WHERE project_id=?',(pid,))
             for s in validated:
-                db.execute('INSERT INTO segments(id,project_id,start,end,japanese,vietnamese,speaker,timing,flagged,alignment_status) VALUES(?,?,?,?,?,?,?,?,?,?)',
-                  (str(uuid.uuid4()),pid,s.start,s.end,s.japanese,s.vietnamese,s.speaker,json.dumps(s.timing),int(s.flagged),s.alignment_status))
+                db.execute('INSERT INTO segments(id,project_id,start,end,japanese,vietnamese,speaker,timing,alignment_status) VALUES(?,?,?,?,?,?,?,?,?)',
+                  (str(uuid.uuid4()),pid,s.start,s.end,s.japanese,s.vietnamese,s.speaker,json.dumps(s.timing),s.alignment_status))
             db.execute("UPDATE projects SET status='complete' WHERE id=?",(pid,))
         try:
             audio.with_suffix('.checkpoint.json').unlink(missing_ok=True)

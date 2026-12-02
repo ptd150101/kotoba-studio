@@ -13,7 +13,7 @@ test('Vietnamese follows the active Japanese page without repeating the whole se
 
 test('seeking changes Japanese and Vietnamese together in an existing lesson',async({page})=>{
  const segment={id:'s1',start:0,end:4,japanese:'いいな。じゃあ多分今日私[わたし]はお寿司[すし]を食[た]べます。',
-  vietnamese:'Hay đấy. Vậy thì có lẽ hôm nay tôi sẽ ăn sushi.',speaker:'',flagged:false,timing:[],alignment_status:'unaligned'};
+  vietnamese:'Hay đấy. Vậy thì có lẽ hôm nay tôi sẽ ăn sushi.',speaker:'',timing:[],alignment_status:'unaligned'};
  const project={id:'p1',name:'Bài cũ',duration:4,audio_streams:[{index:1,channels:2,language:'jpn',title:''}],audio_stream:1,channel:'mix',status:'ready',created_at:'',segments:[segment]};
  await page.route('**/api/projects',route=>route.fulfill({json:[project]}));
  await page.route('**/api/projects/p1',route=>route.fulfill({json:project}));

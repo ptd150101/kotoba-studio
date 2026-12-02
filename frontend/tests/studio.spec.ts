@@ -27,14 +27,13 @@ test('locales and themes stay readable without horizontal overflow',async({page}
  await expect(page.getByRole('listbox')).toBeHidden();
 });
 
-test('sample lesson displays separate ruby and review state',async({page})=>{
+test('sample lesson displays ruby without a review queue',async({page})=>{
  await page.goto('/');
  await page.getByRole('button',{name:'Xem bài học mẫu'}).click();
  await expect(page.getByRole('heading',{name:'Một ngày ở Tokyo'})).toBeVisible();
  await expect(page.locator('.segment ruby')).toHaveCount(7);
- await expect(page.locator('.review-pill')).toHaveCount(1);
- await page.getByRole('button',{name:'Cần xem lại'}).click();
- await expect(page.getByText('近', {exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Cần xem lại'})).toHaveCount(0);
+ await expect(page.locator('.segment ruby').filter({hasText:'近'})).toBeVisible();
 });
 
 test('upload video, select audio, edit transcript and export',async({page})=>{
@@ -52,28 +51,26 @@ test('upload video, select audio, edit transcript and export',async({page})=>{
  await page.getByRole('button',{name:'Thêm câu'}).last().click();
  await page.getByRole('textbox',{name:'Tiếng Nhật (Kanji[ふりがな])'}).fill('今日[きょう]はいい天気[てんき]です。');
  await page.getByRole('textbox',{name:'Tiếng Việt'}).fill('Hôm nay trời đẹp.');
- await page.getByRole('checkbox',{name:'Cần xem lại'}).check();
- await page.getByRole('button',{name:'Lưu câu'}).click();
+ await page.getByRole('dialog').getByRole('button',{name:'Lưu câu'}).click();
  await expect(page.locator('.segment ruby')).toHaveCount(2);
- await expect(page.locator('.review-pill')).toHaveCount(1);
  await page.getByRole('button',{name:'Xuất bài học'}).click();
  await expect(page.getByRole('link',{name:'Thẻ Anki CSV'})).toHaveAttribute('href',/export\/csv$/);
- await page.getByRole('button',{name:'Cần xem lại'}).click();
- await expect(page.getByRole('heading',{name:'Các câu cần xem lại'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Cần xem lại'})).toHaveCount(0);
 });
 
 test('translated copy keeps the home sections in place',async({page})=>{
  await page.goto('/');
  for(const size of [{width:1366,height:850},{width:390,height:844},{width:320,height:640}]){
   await page.setViewportSize(size);
-  const rects=[];
+  const rects=[];const diagnostics=[];
   for(const [locale,name] of [['vi','Tiếng Việt'],['en','English'],['ja','日本語']]){
    await page.getByRole('combobox',{name:/Ngôn ngữ|Language|言語/}).click();
    await page.getByRole('option',{name}).click();
    rects.push(await page.locator('.recent-section').evaluate(el=>Math.round(el.getBoundingClientRect().top)));
+   diagnostics.push({locale,heights:await page.locator('.hero,.hero-copy,.flow-section .section-heading,.step-card').evaluateAll(els=>els.map(el=>({className:el.className,height:Math.round(el.getBoundingClientRect().height)})))});
    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),`${size.width}px ${locale}`).toBe(true);
   }
-  expect(Math.max(...rects)-Math.min(...rects),`${size.width}px layout shifted`).toBeLessThanOrEqual(2);
+  expect(Math.max(...rects)-Math.min(...rects),`${size.width}px layout shifted: ${JSON.stringify(diagnostics)}`).toBeLessThanOrEqual(2);
  }
 });
 

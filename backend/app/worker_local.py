@@ -130,7 +130,7 @@ def diarize(path, mode, audio):
             if mode=='nemotron':
                 raise RuntimeError('Nemotron failed: '+str(exc)[-600:]) from exc
             # Auto can still use pyannote if authorized, otherwise mark the
-            # transcript for review rather than aborting the entire video.
+            # transcript rather than aborting the entire video.
             if not get_token():return [],True
     if mode in ('pyannote','auto'):
         from pyannote.audio import Pipeline
@@ -282,7 +282,6 @@ def translate_segments(segments, server=translate, fallback_factory=local_transl
                             raise ValueError('Fallback returned empty text')
                         segments[i]['vietnamese']=translated
                     except Exception as exc:
-                        segments[i]['flagged']=True
                         if fallback is None:
                             raise RuntimeError('Translation stopped because neither provider is available') from exc
                         print(f'Translation failed on line {i}: {exc}',file=sys.stderr)
@@ -408,7 +407,7 @@ def run(request):
     if not windows:return {'segments':[]}
     report('diarization',30,detail=settings.get('diarization','auto'))
     started=time.perf_counter()
-    turns,limit_hit=diarize(path,settings.get('diarization','auto'),audio)
+    turns,_=diarize(path,settings.get('diarization','auto'),audio)
     metric_since('diarization',started,provider=settings.get('diarization','auto'))
     report('diarization',38,detail=f'{len(set(t[2] for t in turns))} speakers')
     distinct={t[2] for t in turns}
@@ -475,15 +474,13 @@ def run(request):
             parts=split_aligned(japanese,start,end,timing) if japanese else []
         except Exception as exc:
             print(f'Align failed on chunk {window_index}: {exc}',file=sys.stderr)
-            parts=[{'start':start,'end':end,'japanese':japanese,'timing':[],'flagged':True}]
+            parts=[{'start':start,'end':end,'japanese':japanese,'timing':[]}]
         for part in parts:
             part['vietnamese']=''
             part['speaker']=speaker_for(turns,part['start'],part['end']) if show_speaker else ''
-            part['flagged']=part['flagged'] or limit_hit or (window_index>0 and start<windows[window_index-1][1])
             part['alignment_status']=timing_quality(part['japanese'],part['start'],part['end'],part['timing'])
             if part['alignment_status']=='failed':
                 part['timing']=[]
-                part['flagged']=True
             segments.append(part)
         report('alignment',72+round(10*done/max(1,len(candidates))),done,len(candidates))
     del aligner;gc.collect()

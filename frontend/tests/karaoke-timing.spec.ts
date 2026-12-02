@@ -12,7 +12,7 @@ test('untimed particle and punctuation follow a word without inventing timing',(
 });
 
 test('player colors an untimed を and final punctuation with nearby words',async({page})=>{
- const segment={id:'s1',start:0,end:2,japanese:'寿司[すし]を食[た]べます。',vietnamese:'Ăn sushi.',speaker:'',flagged:true,
+ const segment={id:'s1',start:0,end:2,japanese:'寿司[すし]を食[た]べます。',vietnamese:'Ăn sushi.',speaker:'',
   alignment_status:'partial',timing:[{text:'寿司',start:.1,end:.5,char_start:0,char_end:2,status:'aligned'},
    {text:'食べます',start:.8,end:1.4,char_start:3,char_end:7,status:'aligned'}]};
  const project={id:'p1',name:'Karaoke',duration:2,audio_streams:[{index:1,channels:2,language:'jpn',title:''}],audio_stream:1,channel:'mix',status:'ready',created_at:'',segments:[segment]};
