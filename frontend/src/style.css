@@ -155,3 +155,8 @@
 @media(max-width:780px){.hero-example{display:none}.hero-copy{width:100%}}
 @media(max-width:570px){.hero-kicker{margin-bottom:12px}.hero-copy{padding:30px 25px}}
 @media(prefers-reduced-motion:reduce){.lesson-card,.library-item,.library-entry{transition:none}}
+
+.hero h1{color:#fff}
+.hero .hero-create{background:#fff;color:#373167;border-color:#fff;min-height:44px;font-weight:800}
+.hero .hero-create:hover:not(:disabled){background:#eeeaff;color:#373167}
+.hero .hero-create:focus-visible{outline:2px solid #ffe08d;outline-offset:3px}

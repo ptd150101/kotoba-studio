@@ -133,8 +133,8 @@ test('home keeps lesson actions readable on mobile, desktop and dark mode',async
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
   await page.screenshot({path:`visual-results/unslop-home-${width}-${theme}.png`,fullPage:true});
  }
- await page.setViewportSize({width:1280,height:850});
- await page.evaluate(()=>{document.documentElement.style.zoom='2'});
+ // A 640 CSS-pixel viewport represents a 1280px display at 200% browser zoom.
+ await page.setViewportSize({width:640,height:425});
  await expect(page.getByRole('button',{name:'Tạo bài học mới'}).first()).toBeVisible();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
 });
