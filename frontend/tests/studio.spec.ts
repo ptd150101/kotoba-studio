@@ -33,7 +33,7 @@ test('sample lesson displays ruby without a review queue',async({page})=>{
  await expect(page.getByRole('heading',{name:'Một ngày ở Tokyo'})).toBeVisible();
  await expect(page.locator('.segment ruby')).toHaveCount(7);
  await expect(page.getByRole('button',{name:'Cần xem lại'})).toHaveCount(0);
- await expect(page.getByText('近', {exact:true})).toBeVisible();
+ await expect(page.locator('.segment ruby').filter({hasText:'近'})).toBeVisible();
 });
 
 test('upload video, select audio, edit transcript and export',async({page})=>{
@@ -51,7 +51,7 @@ test('upload video, select audio, edit transcript and export',async({page})=>{
  await page.getByRole('button',{name:'Thêm câu'}).last().click();
  await page.getByRole('textbox',{name:'Tiếng Nhật (Kanji[ふりがな])'}).fill('今日[きょう]はいい天気[てんき]です。');
  await page.getByRole('textbox',{name:'Tiếng Việt'}).fill('Hôm nay trời đẹp.');
- await page.getByRole('button',{name:'Lưu câu'}).click();
+ await page.getByRole('dialog').getByRole('button',{name:'Lưu câu'}).click();
  await expect(page.locator('.segment ruby')).toHaveCount(2);
  await page.getByRole('button',{name:'Xuất bài học'}).click();
  await expect(page.getByRole('link',{name:'Thẻ Anki CSV'})).toHaveAttribute('href',/export\/csv$/);
