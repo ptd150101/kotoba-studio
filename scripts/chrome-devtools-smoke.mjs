@@ -31,6 +31,8 @@ function clickNamed(kind,name){
 const url=process.env.KOTOBA_TEST_URL||'http://127.0.0.1:5173/';
 tool('navigate_page','1','--url',url);
 inspect('desktop Vietnamese');
+const home=probe(`() => ({example:document.querySelectorAll('.hero-example ruby').length,steps:document.querySelectorAll('.step-card').length})`);
+if(home.example!==2||home.steps)throw Error('Home must show a subtitle example without filler steps');
 for(const [label,option,trigger] of [['English','English','Ngôn ngữ'],['Japanese','日本語','Language'],['Vietnamese','Tiếng Việt','言語']]){
  clickNamed('combobox',trigger);
  clickNamed('option',option);
