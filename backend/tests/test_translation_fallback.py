@@ -49,7 +49,7 @@ def test_server_failure_switches_once_and_reuses_local_translator():
     def local():
         calls['load']+=1
         return lambda text, context: text+' translated'
-    segments=[{'japanese':'今日[きょう]','flagged':False,'vietnamese':''} for _ in range(3)]
+    segments=[{'japanese':'今日[きょう]','vietnamese':''} for _ in range(3)]
     translate_segments(segments,server,local)
     assert calls=={'server':1,'load':1}
     assert all(s['vietnamese']=='今日 translated' for s in segments)
@@ -64,7 +64,7 @@ def test_fallback_load_failure_stops_once_and_keeps_completed_translation():
     def local():
         calls['load']+=1
         raise RuntimeError('CUDA OOM')
-    segments=[{'japanese':'今日','flagged':False,'vietnamese':''} for _ in range(3)]
+    segments=[{'japanese':'今日','vietnamese':''} for _ in range(3)]
     with pytest.raises(RuntimeError,match='neither provider'):
         translate_segments(segments,server,local)
     assert calls=={'server':2,'load':1}
@@ -76,7 +76,7 @@ def test_concurrent_translation_keeps_order_and_previous_context():
     def server(text,previous):
         calls.append((text,previous))
         return text+' translated'
-    segments=[{'japanese':text,'flagged':False,'vietnamese':''} for text in ('今日','明日','学校')]
+    segments=[{'japanese':text,'vietnamese':''} for text in ('今日','明日','学校')]
     translate_segments(segments,server=server,concurrency=2)
     assert set(calls)=={('今日',''),('明日','今日'),('学校','明日')}
     assert [s['vietnamese'] for s in segments]==['今日 translated','明日 translated','学校 translated']
@@ -101,7 +101,7 @@ def test_checkpoint_keeps_successful_translation_and_resume_skips_it(tmp_path):
     from app.worker_local import write_checkpoint
     import json
     path=tmp_path/'saved.json'
-    segments=[{'japanese':'今日','vietnamese':'already translated','flagged':False},{'japanese':'明日','vietnamese':'','flagged':False}]
+    segments=[{'japanese':'今日','vietnamese':'already translated'},{'japanese':'明日','vietnamese':''}]
     calls=[]
     def server(text,previous):
         calls.append((text,previous))

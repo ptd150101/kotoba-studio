@@ -37,7 +37,7 @@ def test_video_upload_audio_segment_and_exports():
     assert poster.status_code==200 and poster.content.startswith(b'\xff\xd8')
     assert client.post(f'/api/projects/{pid}/segments',json={'start':2,'end':1,'japanese':'日本語'}).status_code==422
     assert client.post(f'/api/projects/{pid}/segments',json={'start':1,'end':5,'japanese':'日本語'}).status_code==422
-    r=client.post(f'/api/projects/{pid}/segments',json={'start':0,'end':1.5,'japanese':'今日[きょう]は晴[は]れ','vietnamese':'Hôm nay trời nắng','flagged':True})
+    r=client.post(f'/api/projects/{pid}/segments',json={'start':0,'end':1.5,'japanese':'今日[きょう]は晴[は]れ','vietnamese':'Hôm nay trời nắng'})
     assert r.status_code==201,r.text
     sid=r.json()['id']
     assert len(client.get(f'/api/projects/{pid}').json()['segments'])==1
@@ -49,9 +49,8 @@ def test_video_upload_audio_segment_and_exports():
     preview=client.get(f'/api/projects/{pid}/render?preview=true')
     assert preview.status_code==200
     assert preview.headers['content-disposition']=='inline'
-    assert client.get(f'/api/projects/{pid}/export/json').json()['segments'][0]['flagged']
-    body=r.json();body['flagged']=False
-    assert client.put(f'/api/projects/{pid}/segments/{sid}',json=body).json()['flagged'] is False
+    assert 'flagged' not in client.get(f'/api/projects/{pid}/export/json').json()['segments'][0]
+    assert 'flagged' not in client.put(f'/api/projects/{pid}/segments/{sid}',json=r.json()).json()
     assert client.delete(f'/api/projects/{pid}/segments/{sid}').status_code==204
     assert client.get(f'/api/projects/{pid}').json()['segments']==[]
 
@@ -102,7 +101,7 @@ print(json.dumps({'segments':[{'start':0.1,'end':1.2,'japanese':'今日[きょ�
     assert any(row['step']=='asr' and row['completed']==1 and row['total']==2 and row['progress']==55 for row in observed),observed
     project=client.get(f'/api/projects/{pid}').json()
     assert len(project['segments'])==1
-    assert project['segments'][0]['flagged'] is True
+    assert 'flagged' not in project['segments'][0]
     sid=project['segments'][0]['id']
     aligned=client.post(f'/api/projects/{pid}/segments/{sid}/realign')
     assert aligned.status_code==200,aligned.text
@@ -248,7 +247,7 @@ def test_japanese_edit_invalidates_timing_without_changing_translation():
     edited=client.put(f'/api/projects/{pid}/segments/{sid}',json={**added,'japanese':'明日[あした]です。'})
     assert edited.status_code==200
     assert edited.json()['alignment_status']=='stale' and edited.json()['timing']==[]
-    assert edited.json()['flagged'] is True
+    assert 'flagged' not in edited.json()
 
 def test_legacy_timing_and_metrics_endpoint():
     project=create();pid=project['id']
@@ -284,3 +283,13 @@ def test_anki_repeated_ruby_uses_distinct_timestamps():
         {'text':'は','start_time':.4,'end_time':.6},{'text':'今日','start_time':.6,'end_time':1}],0,2)
     rows=anki_rows('p',[{'japanese':text,'vietnamese':'','start':0,'end':2,'timing':timing,'alignment_status':'aligned'}])
     assert [(r[4],r[5]) for r in rows]==[(0,.4),(.6,1)]
+
+
+def test_legacy_review_column_is_hidden_but_lesson_remains_readable():
+    from app.main import serialize_segment
+    legacy = {'id':'old', 'japanese':'今日[きょう]', 'vietnamese':'Hôm nay',
+              'timing':'[]', 'alignment_status':'legacy', 'flagged':1}
+    result = serialize_segment(legacy)
+    assert result['japanese'] == '今日[きょう]'
+    assert result['alignment_status'] == 'unaligned'
+    assert 'flagged' not in result

@@ -57,7 +57,7 @@ def test_repeats_and_unmatched_tokens_are_explicit():
       {'text':'未知','start_time':.9,'end_time':1}],0,2)
     assert [t['char_start'] for t in timing[:2]]==[0,3]
     assert timing[2]['status']=='unaligned'
-    assert split_aligned('はい。はい。',0,2,timing)[0]['flagged']
+    assert 'flagged' not in split_aligned('はい。はい。',0,2,timing)[0]
 
 
 def test_dedup_requires_time_overlap_not_just_repeated_text():
@@ -108,7 +108,7 @@ def test_partial_mapping_keeps_other_tokens():
     assert len(parts)==2
     assert ''.join(p['japanese'] for p in parts)==source
     assert sum(t['status']=='unaligned' for p in parts for t in p['timing'])==1
-    assert all(p['flagged'] for p in parts)
+    assert all('flagged' not in p for p in parts)
 
 def test_ass_uses_offsets_and_ruby_timing_when_available():
     from app.main import make_ass

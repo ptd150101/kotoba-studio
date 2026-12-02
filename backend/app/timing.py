@@ -113,8 +113,7 @@ def split_aligned(ruby: str, start: float, end: float, tokens: list[dict], max_c
     clean, ends = plain_with_offsets(ruby)
     valid = [t for t in tokens if t.get('status') in ('aligned','partial') and 'char_end' in t]
     if not valid:
-        return [{'japanese':ruby,'start':start,'end':end,'timing':tokens,'flagged':True}]
-    has_unaligned = any(t.get('status') == 'unaligned' for t in tokens)
+        return [{'japanese':ruby,'start':start,'end':end,'timing':tokens}]
     # A cue boundary must be after an aligned word and must not bisect a Ruby span.
     cuts = []
     group_start = 0
@@ -150,8 +149,7 @@ def split_aligned(ruby: str, start: float, end: float, tokens: list[dict], max_c
                       cue_start <= t['start'] < cue_end and t['end']<=cue_end+.1)
         subset.sort(key=lambda t:t['start'])
         output.append({'japanese':ruby[ruby_start:ruby_end], 'start':round(cue_start,3),
-                       'end':round(max(cue_start+.01,cue_end),3), 'timing':subset,
-                       'flagged':has_unaligned or any(t.get('status')!='aligned' for t in subset)})
+                       'end':round(max(cue_start+.01,cue_end),3), 'timing':subset})
         ruby_start=ruby_end
         clean_start=next_clean
     for token in (t for t in tokens if t.get('status') == 'unaligned'):
