@@ -31,6 +31,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
         working-directory: frontend
+      - run: node .agents/skills/unslop-anything/scripts/detect.js frontend/src --fail-on noticeable
       - run: npm run build
         working-directory: frontend
       - uses: actions/setup-python@v5

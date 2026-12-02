@@ -1,5 +1,6 @@
 import {test,expect} from '@playwright/test';
 import {resolve} from 'node:path';
+import {mkdirSync} from 'node:fs';
 
 test('locales and themes stay readable without horizontal overflow',async({page})=>{
  await page.goto('/');
@@ -100,4 +101,40 @@ test('provider choices persist and player controls work',async({page})=>{
  await expect(page.getByRole('button',{name:'Exit fullscreen'})).toBeVisible();
  await page.getByRole('button',{name:'Exit fullscreen'}).click();
  await expect(page.getByRole('button',{name:'Fullscreen'})).toBeVisible();
+});
+
+test('home reports a failed lesson load and retries without a false empty state',async({page})=>{
+ let requests=0;
+ await page.route('**/api/projects',route=>{
+  requests++;
+  return route.fulfill({status:requests===1?503:200,contentType:'application/json',body:requests===1?'{"detail":"Offline"}':'[]'});
+ });
+ await page.goto('/');
+ await expect(page.getByRole('alert')).toContainText('Không tải được dữ liệu');
+ await page.getByRole('button',{name:'Thử lại'}).click();
+ await expect(page.getByRole('alert')).toHaveCount(0);
+ await expect(page.getByRole('heading',{name:'Bài học gần đây'})).toBeVisible();
+ await expect(page.locator('.hero-example ruby')).toHaveCount(2);
+ await expect(page.locator('.flow-section')).toHaveCount(0);
+ await page.getByRole('button',{name:'Kotoba Studio — Home'}).focus();
+ await page.keyboard.press('Enter');
+ await expect(page.getByRole('heading',{name:'Học tiếng Nhật ngay trên video của bạn.'})).toBeVisible();
+});
+
+
+test('home keeps lesson actions readable on mobile, desktop and dark mode',async({page})=>{
+ mkdirSync('visual-results',{recursive:true});
+ for(const width of [375,1280])for(const theme of ['light','dark'] as const){
+  await page.setViewportSize({width,height:850});
+  await page.goto('/');
+  if(await page.locator('html').getAttribute('data-theme')!==theme)await page.getByRole('button',{name:'Giao diện'}).click();
+  await expect(page.getByRole('button',{name:'Tạo bài học mới'}).first()).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Bài học gần đây'})).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+  await page.screenshot({path:`visual-results/unslop-home-${width}-${theme}.png`,fullPage:true});
+ }
+ // A 640 CSS-pixel viewport represents a 1280px display at 200% browser zoom.
+ await page.setViewportSize({width:640,height:425});
+ await expect(page.getByRole('button',{name:'Tạo bài học mới'}).first()).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
 });
