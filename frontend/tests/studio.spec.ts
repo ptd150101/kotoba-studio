@@ -62,14 +62,15 @@ test('translated copy keeps the home sections in place',async({page})=>{
  await page.goto('/');
  for(const size of [{width:1366,height:850},{width:390,height:844},{width:320,height:640}]){
   await page.setViewportSize(size);
-  const rects=[];
+  const rects=[];const diagnostics=[];
   for(const [locale,name] of [['vi','Tiếng Việt'],['en','English'],['ja','日本語']]){
    await page.getByRole('combobox',{name:/Ngôn ngữ|Language|言語/}).click();
    await page.getByRole('option',{name}).click();
    rects.push(await page.locator('.recent-section').evaluate(el=>Math.round(el.getBoundingClientRect().top)));
+   diagnostics.push({locale,heights:await page.locator('.hero,.hero-copy,.flow-section .section-heading,.step-card').evaluateAll(els=>els.map(el=>({className:el.className,height:Math.round(el.getBoundingClientRect().height)})))});
    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),`${size.width}px ${locale}`).toBe(true);
   }
-  expect(Math.max(...rects)-Math.min(...rects),`${size.width}px layout shifted`).toBeLessThanOrEqual(2);
+  expect(Math.max(...rects)-Math.min(...rects),`${size.width}px layout shifted: ${JSON.stringify(diagnostics)}`).toBeLessThanOrEqual(2);
  }
 });
 
