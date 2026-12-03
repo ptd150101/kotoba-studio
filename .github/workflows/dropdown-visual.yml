@@ -58,6 +58,9 @@ jobs:
           cat /tmp/kotoba-vite.log
           exit 1
         working-directory: frontend
+      - name: Capture README screens
+        run: node scripts/capture-readme.mjs
+        working-directory: frontend
       - name: Capture and compare menus
         run: npx playwright test tests/dropdown.visual.spec.ts tests/pyannote-token.spec.ts tests/provider-progress.spec.ts tests/processing.spec.ts tests/subtitle-layout.spec.ts tests/karaoke-timing.spec.ts tests/delete-dialog.spec.ts tests/studio.spec.ts --reporter=line
         working-directory: frontend
