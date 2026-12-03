@@ -94,6 +94,9 @@ test('provider choices persist and player controls work',async({page})=>{
  await page.getByRole('dialog').getByRole('button',{name:'Tải video lên'}).click();
  await expect(page.getByRole('button',{name:'Fullscreen'})).toBeVisible();
  await page.getByRole('button',{name:'Video settings'}).click();
+ await expect(page.locator('.video-menu-heading')).toHaveText('Cài đặt');
+ await expect(page.locator('.video-menu-row')).toHaveCount(6);
+ await expect(page.locator('.video-menu-row').first().locator('svg')).toHaveCount(2);
  await page.getByRole('button',{name:/Tốc độ phát/}).click();
  await page.getByRole('button',{name:'1.5×'}).click();
  expect(await page.locator('video').evaluate(el=>(el as HTMLVideoElement).playbackRate)).toBe(1.5);
