@@ -97,6 +97,18 @@ test('provider choices persist and player controls work',async({page})=>{
  await page.getByRole('button',{name:/Tốc độ phát/}).click();
  await page.getByRole('button',{name:'1.5×'}).click();
  expect(await page.locator('video').evaluate(el=>(el as HTMLVideoElement).playbackRate)).toBe(1.5);
+ await page.getByRole('button',{name:'Video settings'}).click();
+ await page.getByRole('button',{name:/Cỡ phụ đề/}).click();
+ await page.locator('#subtitle-size').fill('140');
+ await expect(page.locator('#subtitle-size-value')).toHaveText('140%');
+ await expect(page.locator('.player-shell')).toHaveCSS('--subtitle-scale','1.4');
+ await page.reload();
+ await expect(page.getByRole('button',{name:'Fullscreen'})).toBeVisible();
+ await page.getByRole('button',{name:'Video settings'}).click();
+ await page.getByRole('button',{name:/Cỡ phụ đề/}).click();
+ await expect(page.locator('#subtitle-size')).toHaveValue('140');
+ await expect(page.locator('.player-shell')).toHaveCSS('--subtitle-scale','1.4');
+ await page.getByRole('button',{name:'Video settings'}).click();
  await page.getByRole('button',{name:'Fullscreen'}).click();
  await expect(page.getByRole('button',{name:'Exit fullscreen'})).toBeVisible();
  await page.getByRole('button',{name:'Exit fullscreen'}).click();

@@ -160,3 +160,10 @@
 .hero .hero-create{background:#fff;color:#373167;border-color:#fff;min-height:44px;font-weight:800}
 .hero .hero-create:hover:not(:disabled){background:#eeeaff;color:#373167}
 .hero .hero-create:focus-visible{outline:2px solid #ffe08d;outline-offset:3px}
+/* A single style property updates captions during dragging without rendering the player. */
+.player-shell .video-stage .jp-overlay{font-size:calc(clamp(18px,2.35vw,27px) * var(--subtitle-scale,1))}
+.player-shell .video-stage .vi-overlay{font-size:calc(clamp(13px,1.4vw,17px) * var(--subtitle-scale,1))}
+.player-shell:fullscreen .video-stage .jp-overlay{font-size:calc(clamp(25px,3.3vw,48px) * var(--subtitle-scale,1))}
+.player-shell:fullscreen .video-stage .vi-overlay{font-size:calc(clamp(17px,2vw,30px) * var(--subtitle-scale,1))}
+.subtitle-size-control{padding:12px 10px 14px}.subtitle-size-control label{display:flex;justify-content:space-between;font-size:12px;font-weight:700}.subtitle-size-control output{font-variant-numeric:tabular-nums}.subtitle-size-control input{width:100%;margin:13px 0 0;accent-color:#a893ff;cursor:pointer}
+@media(max-width:600px){.player-shell .video-stage .jp-overlay{font-size:calc(clamp(15px,4.5vw,20px) * var(--subtitle-scale,1))}.player-shell .video-stage .vi-overlay{font-size:calc(12px * var(--subtitle-scale,1))}}
