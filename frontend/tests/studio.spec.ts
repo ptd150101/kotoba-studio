@@ -47,8 +47,13 @@ test('player settings keep aligned rows and open the speed submenu',async({page}
  await expect(page.locator('.video-menu-heading')).toHaveText('Cài đặt');
  await expect(page.locator('.video-menu-row')).toHaveCount(6);
  await expect(page.locator('.video-menu-row').first().locator('svg')).toHaveCount(2);
+ const menuTop=await page.locator('.video-menu').evaluate(el=>el.getBoundingClientRect().top);
+ const playerTop=await page.locator('.player-panel').evaluate(el=>el.getBoundingClientRect().top);
+ expect(menuTop).toBeGreaterThanOrEqual(playerTop);
  mkdirSync(resolve('visual-results'),{recursive:true});
  await page.locator('.player-panel').screenshot({path:resolve('visual-results/player-settings.png')});
+ await page.setViewportSize({width:390,height:844});
+ expect(await page.locator('.video-menu').evaluate(el=>el.getBoundingClientRect().top)).toBeGreaterThanOrEqual(await page.locator('.player-panel').evaluate(el=>el.getBoundingClientRect().top));
  await page.locator('.video-menu-row').first().click({timeout:5000});
  await expect(page.locator('.menu-back')).toContainText('Tốc độ phát');
 });
