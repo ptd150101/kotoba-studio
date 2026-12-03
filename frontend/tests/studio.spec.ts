@@ -37,6 +37,17 @@ test('sample lesson displays ruby without a review queue',async({page})=>{
  await expect(page.locator('.segment ruby').filter({hasText:'近'})).toBeVisible();
 });
 
+test('player settings keep aligned rows and open the speed submenu',async({page})=>{
+ await page.goto('/');
+ await page.getByRole('button',{name:'Xem bài học mẫu'}).click();
+ await page.getByRole('button',{name:'Video settings'}).click();
+ await expect(page.locator('.video-menu-heading')).toHaveText('Cài đặt');
+ await expect(page.locator('.video-menu-row')).toHaveCount(6);
+ await expect(page.locator('.video-menu-row').first().locator('svg')).toHaveCount(2);
+ await page.locator('.video-menu-row').first().click();
+ await expect(page.locator('.menu-back')).toContainText('Tốc độ phát');
+});
+
 test('upload video, select audio, edit transcript and export',async({page})=>{
  await page.goto('/');
  await page.getByRole('button',{name:'Tạo bài học mới'}).first().click();
@@ -76,7 +87,6 @@ test('translated copy keeps the home sections in place',async({page})=>{
 });
 
 test('provider choices persist and player controls work',async({page})=>{
- test.setTimeout(60000);
  await page.goto('/');
  await page.getByRole('button',{name:'Cài đặt',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Cài đặt xử lý'})).toBeVisible();
@@ -95,9 +105,6 @@ test('provider choices persist and player controls work',async({page})=>{
  await page.getByRole('dialog').getByRole('button',{name:'Tải video lên'}).click();
  await expect(page.getByRole('button',{name:'Fullscreen'})).toBeVisible();
  await page.getByRole('button',{name:'Video settings'}).click();
- await expect(page.locator('.video-menu-heading')).toHaveText('Cài đặt');
- await expect(page.locator('.video-menu-row')).toHaveCount(6);
- await expect(page.locator('.video-menu-row').first().locator('svg')).toHaveCount(2);
  await page.getByRole('button',{name:/Tốc độ phát/}).click();
  await page.getByRole('button',{name:'1.5×'}).click();
  expect(await page.locator('video').evaluate(el=>(el as HTMLVideoElement).playbackRate)).toBe(1.5);
