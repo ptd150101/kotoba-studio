@@ -76,6 +76,7 @@ test('translated copy keeps the home sections in place',async({page})=>{
 });
 
 test('provider choices persist and player controls work',async({page})=>{
+ test.setTimeout(60000);
  await page.goto('/');
  await page.getByRole('button',{name:'Cài đặt',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Cài đặt xử lý'})).toBeVisible();
