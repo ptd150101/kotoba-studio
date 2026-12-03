@@ -7,7 +7,7 @@ Kotoba Studio combines Japanese speech recognition with Furigana, word timing, V
 ![Kotoba Studio home screen](docs/images/home.png)
 
 <table>
-<tr><td width="50%"><img src="docs/images/lesson.png" alt="Sample lesson with Ruby and transcript"/><br/><sub>Sample lesson — demonstration content, not an AI benchmark.</sub></td><td width="50%"><img src="docs/images/settings.png" alt="Local AI provider settings"/><br/><sub>Provider installation and local readiness checks.</sub></td></tr>
+<tr><td width="50%"><img src="docs/images/lesson.png" alt="Sample lesson with Ruby and transcript"/><br/><sub>Sample lesson — demonstration content, not an AI benchmark.</sub></td><td width="50%"><img src="docs/images/upload.png" alt="Video upload dialog"/><br/><sub>Upload a video and create a lesson.</sub></td></tr>
 </table>
 
 ## What makes it interesting
