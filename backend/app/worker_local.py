@@ -39,12 +39,15 @@ def measured(stage, **metadata):
 def metric_since(stage, started, **metadata):
     print('KOTOBA_METRIC '+json.dumps({'stage':stage,'duration_ms':round((time.perf_counter()-started)*1000,2),**metadata}),file=sys.stderr,flush=True)
 
-def read_wav(path):
+def read_wav(path, start=None, end=None):
     import numpy as np
     with wave.open(str(path),'rb') as wav:
         if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) != (RATE, 1, 2):
             raise ValueError('Expected 16 kHz 16-bit mono WAV')
-        audio=np.frombuffer(wav.readframes(wav.getnframes()),dtype='<i2').astype('float32')/32768
+        first=max(0,round(start*RATE)) if start is not None else 0
+        last=min(wav.getnframes(),round(end*RATE)) if end is not None else wav.getnframes()
+        wav.setpos(min(first,wav.getnframes()))
+        audio=np.frombuffer(wav.readframes(max(0,last-first)),dtype='<i2').astype('float32')/32768
     return audio
 
 def write_wav(path, samples):
@@ -133,20 +136,25 @@ def diarize(path, mode, audio):
             # transcript rather than aborting the entire video.
             if not get_token():return [],True
     if mode in ('pyannote','auto'):
-        from pyannote.audio import Pipeline
-        token=get_token()
-        if not token:
-            if mode=='auto':return turns,True
-            raise RuntimeError('Accept the pyannote model terms and set HF_TOKEN')
-        model_id=str(MODEL_ROOT / 'pyannote') if (MODEL_ROOT / 'pyannote').exists() else 'pyannote/speaker-diarization-community-1'
-        pipeline=Pipeline.from_pretrained(model_id,token=token)
-        if torch.cuda.is_available():
-            pipeline.to(torch.device('cuda'))
-        output=pipeline(str(path))
-        turns=[(float(t.start),float(t.end),str(spk)) for t,spk in output.speaker_diarization]
-        del pipeline;gc.collect()
-        if torch.cuda.is_available():torch.cuda.empty_cache()
-        return turns,False
+        try:
+            from pyannote.audio import Pipeline
+            token=get_token()
+            if not token:
+                if mode=='auto':return turns,True
+                raise RuntimeError('Accept the pyannote model terms and set HF_TOKEN')
+            model_id=str(MODEL_ROOT / 'pyannote') if (MODEL_ROOT / 'pyannote').exists() else 'pyannote/speaker-diarization-community-1'
+            pipeline=Pipeline.from_pretrained(model_id,token=token)
+            if torch.cuda.is_available():
+                pipeline.to(torch.device('cuda'))
+            output=pipeline(str(path))
+            turns=[(float(t.start),float(t.end),str(spk)) for t,spk in output.speaker_diarization]
+            del pipeline;gc.collect()
+            if torch.cuda.is_available():torch.cuda.empty_cache()
+            return turns,False
+        except Exception as exc:
+            if mode!='auto':raise
+            print(f'Pyannote unavailable; continuing without speaker labels: {exc}',file=sys.stderr)
+            return turns,True
     return [],False
 
 def speaker_for(turns,start,end):
@@ -362,17 +370,18 @@ def run(request):
     import torch
     report('startup',20,detail='asr-libraries')
     from huggingface_hub import snapshot_download
-    from qwen_asr import Qwen3ASRModel,Qwen3ForcedAligner
+    from qwen_asr import Qwen3ForcedAligner
     metric_since('imports',started)
     report('startup',20,detail='audio')
     path=Path(request['audio']); settings=request['settings']
     with measured('audio_decode'):
-        audio=read_wav(path)
+        audio=read_wav(path,request.get('start') if request.get('action')=='align' else None,
+                       request.get('end') if request.get('action')=='align' else None)
     if request.get('action') == 'align':
         text=clean_ruby(request['japanese'])
         start=float(request['start']);end=float(request['end'])
         with tempfile.TemporaryDirectory() as temporary:
-            chunk=(audio[round(start*RATE):round(end*RATE)],RATE)
+            chunk=(audio,RATE)
             model_id=str(MODEL_ROOT / 'qwen-aligner') if (MODEL_ROOT / 'qwen-aligner').exists() else 'Qwen/Qwen3-ForcedAligner-0.6B'
             aligner=Qwen3ForcedAligner.from_pretrained(model_id,dtype=torch.float16,device_map='cuda:0')
             aligned=aligner.align(audio=chunk,text=text,language='Japanese')[0]
@@ -398,6 +407,10 @@ def run(request):
         if isinstance(saved,dict) and saved.get('key')==key and isinstance(saved.get('segments'),list):
             report('translation',83,total=len(saved['segments']),detail='checkpoint-resume')
             return finish(saved['segments'])
+    else:
+        saved={}
+    if saved.get('key') != key:
+        saved={}
     duration=len(audio)/RATE
     report('vad',21,detail=settings.get('vad','firered'))
     started=time.perf_counter()
@@ -414,30 +427,42 @@ def run(request):
     # In the automatic mode, single-speaker videos do not show a redundant label.
     show_speaker=len(distinct)>1
     mode=settings.get('mode','subtitle')
-    report('ruby-model',40,detail='Loading Ruby-ASR model')
-    repo=str(MODEL_ROOT / 'ruby') if (MODEL_ROOT / 'ruby' / mode).exists() else snapshot_download('hshispeech/Ruby-ASR-1.7B',allow_patterns=[f'{mode}/*'])
-    started=time.perf_counter()
-    model=Qwen3ASRModel.from_pretrained(f'{repo}/{mode}',dtype=torch.float16,device_map='cuda')
-    metric_since('asr_load',started)
-    report('asr',42,total=len(windows))
-    asr_started=time.perf_counter()
     from .timing import map_tokens, split_aligned, deduplicate_overlap, timing_quality, trim_duplicate_prefix
-    candidates=[]
+    candidates=[tuple(c) for c in saved.get('candidates',[])]
     asr_batch=batch_size('KOTOBA_ASR_BATCH')
     align_batch=batch_size('KOTOBA_ALIGN_BATCH')
     indexed=list(enumerate(windows))
     def wave_for(start,end):
         return (audio[round(start*RATE):round(end*RATE)],RATE)
-    def transcribe_batch(batch):
-        return model.transcribe(audio=[wave_for(*window) for _,window in batch])
-    for done,((i,(start,end)),result) in enumerate(inference_batches(indexed,transcribe_batch,asr_batch),1):
-        japanese=result.text.strip()
-        if japanese:
-            candidates.append((start,end,japanese,i))
-        report('asr',42+round(27*done/len(windows)),done,len(windows))
-    del model;gc.collect()
-    metric_since('asr',asr_started,chunk_count=len(windows),segment_count=len(candidates),requested_batch_size=asr_batch)
-    if torch.cuda.is_available():torch.cuda.empty_cache()
+    asr_done=min(len(indexed),int(saved.get('asr_done',0))) if saved.get('phase') in ('asr','alignment') else 0
+    if asr_done < len(indexed):
+        from qwen_asr import Qwen3ASRModel
+        report('ruby-model',40,detail='Loading Ruby-ASR model')
+        repo=str(MODEL_ROOT / 'ruby') if (MODEL_ROOT / 'ruby' / mode).exists() else snapshot_download('hshispeech/Ruby-ASR-1.7B',allow_patterns=[f'{mode}/*'])
+        started=time.perf_counter()
+        model=Qwen3ASRModel.from_pretrained(f'{repo}/{mode}',dtype=torch.float16,device_map='cuda')
+        metric_since('asr_load',started)
+        report('asr',42,total=len(windows))
+        asr_started=time.perf_counter()
+        last_asr_save=asr_started
+        def transcribe_batch(batch):
+            return model.transcribe(audio=[wave_for(*window) for _,window in batch])
+        for done,((i,(start,end)),result) in enumerate(inference_batches(indexed[asr_done:],transcribe_batch,asr_batch),asr_done+1):
+            japanese=result.text.strip()
+            if japanese:
+                candidates.append((start,end,japanese,i))
+            if time.perf_counter()-last_asr_save>=5 or done==len(windows):
+                write_checkpoint(checkpoint,key,{'phase':'asr','asr_done':done,'candidates':candidates})
+                last_asr_save=time.perf_counter()
+            report('asr',42+round(27*done/len(windows)),done,len(windows))
+        del model;gc.collect()
+        metric_since('asr',asr_started,chunk_count=len(windows),segment_count=len(candidates),requested_batch_size=asr_batch)
+        if torch.cuda.is_available():torch.cuda.empty_cache()
+    write_checkpoint(checkpoint,key,{'phase':'alignment','asr_done':len(indexed),'candidates':candidates,
+                                      'alignment_done':saved.get('alignment_done',0),
+                                      'aligned_segments':saved.get('aligned_segments',[]),
+                                      'previous_timing':saved.get('previous_timing',[]),
+                                      'previous_end':saved.get('previous_end',-1)})
     report('aligner-model',70,detail='Loading forced aligner')
     aligner_id=str(MODEL_ROOT / 'qwen-aligner') if (MODEL_ROOT / 'qwen-aligner').exists() else 'Qwen/Qwen3-ForcedAligner-0.6B'
     started=time.perf_counter()
@@ -445,9 +470,11 @@ def run(request):
     metric_since('alignment_load',started)
     report('alignment',72,total=len(candidates))
     alignment_started=time.perf_counter()
-    segments=[]
-    previous_timing=[]
-    previous_end=-1
+    last_alignment_save=alignment_started
+    alignment_done=min(len(candidates),int(saved.get('alignment_done',0))) if saved.get('phase')=='alignment' else 0
+    segments=saved.get('aligned_segments',[]) if alignment_done else []
+    previous_timing=saved.get('previous_timing',[]) if alignment_done else []
+    previous_end=saved.get('previous_end',-1) if alignment_done else -1
     def align_batch_fn(batch):
         return aligner.align(audio=[wave_for(a,b) for a,b,_,_ in batch],
                              text=[clean_ruby(jp) for _,_,jp,_ in batch],
@@ -456,7 +483,7 @@ def run(request):
         print(f'Align failed on chunk {candidate[3]}: {exc}',file=sys.stderr)
         return None
     for done,((start,end,japanese,window_index),aligned) in enumerate(
-            inference_batches(candidates,align_batch_fn,align_batch,on_error=align_error),1):
+            inference_batches(candidates[alignment_done:],align_batch_fn,align_batch,on_error=align_error),alignment_done+1):
         try:
             if aligned is None:
                 raise ValueError('No alignment returned')
@@ -482,6 +509,11 @@ def run(request):
             if part['alignment_status']=='failed':
                 part['timing']=[]
             segments.append(part)
+        if time.perf_counter()-last_alignment_save>=5 or done==len(candidates):
+            write_checkpoint(checkpoint,key,{'phase':'alignment','asr_done':len(indexed),'candidates':candidates,
+                                              'alignment_done':done,'aligned_segments':segments,
+                                              'previous_timing':previous_timing,'previous_end':previous_end})
+            last_alignment_save=time.perf_counter()
         report('alignment',72+round(10*done/max(1,len(candidates))),done,len(candidates))
     del aligner;gc.collect()
     metric_since('alignment',alignment_started,segment_count=len(segments),requested_batch_size=align_batch)

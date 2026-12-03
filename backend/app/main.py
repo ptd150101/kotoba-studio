@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import os
@@ -470,7 +471,13 @@ def video(pid: str):
     project = project_or_404(pid)
     return FileResponse(project['video_path'], media_type='video/mp4')
 
-PREVIEW_LOCK = threading.Lock()
+MEDIA_LOCKS: dict[str, threading.Lock] = {}
+MEDIA_LOCKS_GUARD = threading.Lock()
+
+def media_lock(key: str) -> threading.Lock:
+    with MEDIA_LOCKS_GUARD:
+        return MEDIA_LOCKS.setdefault(key, threading.Lock())
+
 POSTER_LOCK = threading.Lock()
 
 @app.get('/api/projects/{pid}/poster')
@@ -512,7 +519,7 @@ def preview_video(pid: str):
     if browser_ready_video(project):
         return FileResponse(project['video_path'],media_type='video/mp4')
     output = ROOT / f"{pid}-{project['audio_stream']}-{project['channel']}-preview.mp4"
-    with PREVIEW_LOCK:
+    with media_lock(pid + '-preview'):
         if not output.exists():
             temporary = ROOT / f"{pid}-{project['audio_stream']}-{project['channel']}-preview.partial.mp4"
             cmd = ['ffmpeg','-y','-v','error','-i',project['video_path'],
@@ -530,7 +537,9 @@ def preview_video(pid: str):
                 for encoder in [*encoders,'h264_nvenc','libx264']:
                     attempt=cmd.copy()
                     i=attempt.index('-c:v')+1
-                    attempt[i:i+3]=[encoder] if encoder!='libx264' else ['libx264','-preset','veryfast']
+                    attempt[i:i+3]=[encoder] if encoder!='libx264' else ['libx264','-preset','ultrafast']
+                    if encoder != 'copy':
+                        attempt[i-1:i-1]=['-vf','scale=min(1280\\,iw):-2']
                     done=subprocess.run(attempt,capture_output=True,text=True,timeout=3600,cwd=ROOT)
                     if done.returncode==0:
                         break
@@ -924,14 +933,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     lines = [header]
     for s in segments:
         start,end=ass_time(s['start']),ass_time(s['end'])
-        from .timing import renderable_timing, split_aligned, translation_parts
+        from .timing import renderable_timing, display_cues, translation_parts
         timing=renderable_timing(s['japanese'],s['start'],s['end'],s['timing'],s.get('alignment_status','legacy'))
-        if timing:
-            display=split_aligned(s['japanese'],s['start'],s['end'],timing)
-        else:
-            from .worker_local import split_subtitle
-            display=[{'japanese':text,'start':a,'end':b,'timing':[]}
-                     for text,a,b in split_subtitle(s['japanese'],s['start'],s['end'])]
+        display=display_cues(s['japanese'],s['start'],s['end'],timing)
         for part,translated in zip(display,translation_parts(display,s['vietnamese'])):
             a,b=ass_time(part['start']),ass_time(part['end'])
             if translated.strip():
@@ -1019,13 +1023,23 @@ def export(pid: str, format: str):
 
 @app.get('/api/projects/{pid}/render')
 def render_video(pid: str, preview: bool = False):
+    with media_lock(pid + '-render'):
+        return _render_video(pid, preview)
+
+def _render_video(pid: str, preview: bool):
     project = project_or_404(pid)
     segments = get_project(pid)['segments']
     if not segments:
         raise HTTPException(422, 'Add at least one dialogue line before rendering')
-    subtitle = ROOT / (pid + '-subtitles.ass')
-    output = ROOT / (pid + '-subtitled.mp4')
-    subtitle.write_text(make_ass(segments), encoding='utf-8-sig')
+    ass_text = make_ass(segments)
+    revision = hashlib.sha256((ass_text + str(project['audio_stream']) + project['channel']).encode()).hexdigest()[:16]
+    subtitle = ROOT / (pid + '-subtitles-' + revision + '.ass')
+    output = ROOT / (pid + '-subtitled-' + revision + '.mp4')
+    temporary = ROOT / (pid + '-subtitled-' + revision + '.partial.mp4')
+    if output.exists():
+        return FileResponse(output, media_type='video/mp4',
+                            **({'headers': {'Content-Disposition': 'inline'}} if preview else {'filename': 'kotoba-lesson.mp4'}))
+    subtitle.write_text(ass_text, encoding='utf-8-sig')
     # Video is burned through libass; encoder prefers the local NVIDIA GPU.
     # Use a relative name to avoid Windows drive letters and backslashes in the ASS filter.
     filter_arg = 'ass=' + subtitle.name
@@ -1034,15 +1048,19 @@ def render_video(pid: str, preview: bool = False):
                '-map','0:v:0','-map',f"0:{project['audio_stream']}",'-vf',filter_arg,'-c:v',encoder,'-c:a','aac']
         if project['channel'] != 'mix':
             cmd += ['-af', f"pan=mono|c0=c{'0' if project['channel']=='left' else '1'}"]
-        cmd += ['-movflags','+faststart',str(output)]
+        cmd += ['-movflags','+faststart',str(temporary)]
         try:
             done = subprocess.run(cmd,capture_output=True,text=True,timeout=3600,cwd=ROOT)
         except subprocess.TimeoutExpired:
+            temporary.unlink(missing_ok=True)
             raise HTTPException(504, 'Rendering timed out')
         if done.returncode == 0:
+            project_or_404(pid)
+            os.replace(temporary, output)
             if preview:
                 return FileResponse(output,media_type='video/mp4',headers={'Content-Disposition':'inline'})
             return FileResponse(output,media_type='video/mp4',filename='kotoba-lesson.mp4')
+    temporary.unlink(missing_ok=True)
     raise HTTPException(500, 'Rendering failed: ' + done.stderr[-400:])
 
 # Resume media cleanup if Windows released a locked file after an application restart.

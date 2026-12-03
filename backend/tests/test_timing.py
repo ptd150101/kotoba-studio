@@ -1,5 +1,14 @@
 from app.timing import map_tokens, split_aligned, deduplicate_overlap, plain_with_offsets, timing_quality
 
+def test_realign_reads_only_selected_audio_window(tmp_path):
+    import numpy as np
+    from app.worker_local import read_wav, write_wav
+    path=tmp_path/'clip.wav'
+    samples=np.concatenate([np.zeros(16000,dtype='float32'),np.ones(16000,dtype='float32')*.5])
+    write_wav(path,samples)
+    selection=read_wav(path,1,2)
+    assert len(selection)==16000 and selection[0]>.49
+
 
 def test_align_then_split_keeps_readings_and_absolute_timing():
     source='今日[きょう]は日本語[にほんご]を勉強[べんきょう]します。'

@@ -32,9 +32,11 @@ export function renderableTiming(japanese:string,start:number,end:number,timing:
 }
 
 /** Display-only grouping: untimed particles and punctuation follow the preceding word. */
-export function displayTimingForRange(timing:KaraokeTiming[],start:number,end:number):KaraokeTiming[]{
+export function displayTimingForRange(timing:KaraokeTiming[],start:number,end:number,blocked:KaraokeTiming[]=[]):KaraokeTiming[]{
  const overlapping=timing.filter(t=>t.char_start!==undefined&&t.char_end!==undefined&&t.char_start<end&&t.char_end>start);
  if(overlapping.length)return overlapping;
+ // An invalid alignment occupies text; it must not inherit a neighbor's timing.
+ if(blocked.some(t=>t.char_start!==undefined&&t.char_end!==undefined&&t.char_start<end&&t.char_end>start))return [];
  const preceding=[...timing].reverse().find(t=>t.char_end!==undefined&&t.char_end<=start);
  return preceding?[preceding]:timing.filter(t=>t.char_start!==undefined&&t.char_start>=end).slice(0,1);
 }

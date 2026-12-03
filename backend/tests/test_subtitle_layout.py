@@ -1,4 +1,5 @@
 from app.worker_local import split_subtitle, clean_ruby
+from app.timing import display_cues, subtitle_pages
 
 def test_long_ruby_line_is_split_without_breaking_readings():
     text='今日[きょう]はいい天気[てんき]ですね。皆[みな]さんと一緒[いっしょ]に日本語[にほんご]を勉強[べんきょう]しましょう。'
@@ -28,3 +29,12 @@ def test_short_sentences_and_natural_commas_are_separate_cues():
         parts=split_subtitle(text,0,4)
         assert parts[0][0]==first
         assert ''.join(part for part,_,_ in parts)==text
+
+
+def test_ass_pages_match_web_boundaries_and_cover_the_segment():
+    source='今日[きょう]です。明日[あした]も行[い]きます。'
+    pages=subtitle_pages(source)
+    assert [p['japanese'] for p in pages]==['今日[きょう]です。','明日[あした]も行[い]きます。']
+    cues=display_cues(source,0,4,[])
+    assert [(p['start'],p['end']) for p in cues]==[(0,4*5/13),(4*5/13,4)]
+    assert ''.join(p['japanese'] for p in cues)==source
