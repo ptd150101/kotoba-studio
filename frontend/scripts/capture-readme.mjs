@@ -9,6 +9,7 @@ await page.getByRole('heading', { level: 1 }).waitFor();
 await page.screenshot({ path: 'visual-results/readme-home.png' });
 await page.getByRole('button', { name: 'Tạo bài học mới' }).first().click();
 await page.getByRole('dialog').waitFor();
+await page.waitForTimeout(650); // Wait for the dialog entrance animation before capture.
 await page.screenshot({ path: 'visual-results/readme-upload.png' });
 await page.getByRole('dialog').getByRole('button', { name: 'Hủy' }).click();
 await page.getByRole('button', { name: 'Xem bài học mẫu' }).click();
