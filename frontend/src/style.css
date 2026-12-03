@@ -180,4 +180,6 @@
 .video-menu .video-menu-option{min-height:43px;padding:9px 13px;font-size:13px}.video-menu-option>svg:first-child{color:#b5a2ff}
 .video-menu button:hover,.video-menu button:focus-visible{background:rgba(255,255,255,.12)}.video-menu button:focus-visible{outline:2px solid #b5a2ff;outline-offset:-2px}
 .video-menu-note{margin:7px -8px -8px;padding:12px 19px;border-top:1px solid rgba(255,255,255,.12);font-size:11px;color:#aaa8b0}
+.player-panel{position:relative;z-index:2;overflow:visible}
+.player-panel .video-stage{border-radius:13px 13px 0 0}
 @media(max-width:600px){.player-shell .video-stage .jp-overlay{font-size:calc(clamp(15px,4.5vw,20px) * var(--subtitle-scale,1))}.player-shell .video-stage .vi-overlay{font-size:calc(12px * var(--subtitle-scale,1))}}
