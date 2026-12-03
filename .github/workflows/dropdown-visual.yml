@@ -75,7 +75,9 @@ jobs:
         if: always()
         with:
           name: dropdown-screenshots
-          path: frontend/visual-results/*.png
+          path: |
+            frontend/visual-results/*.png
+            frontend/test-results/**/error-context.md
           if-no-files-found: warn
 
   windows-delete:

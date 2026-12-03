@@ -37,6 +37,27 @@ test('sample lesson displays ruby without a review queue',async({page})=>{
  await expect(page.locator('.segment ruby').filter({hasText:'近'})).toBeVisible();
 });
 
+test('player settings keep aligned rows and open the speed submenu',async({page})=>{
+ await page.goto('/');
+ await page.getByRole('button',{name:'Tạo bài học mới'}).first().click();
+ await page.locator('input[type=file]').setInputFiles(resolve('tests/fixtures/clip.mp4'));
+ await page.getByRole('dialog').getByRole('button',{name:'Tải video lên'}).click();
+ await expect(page.getByRole('button',{name:'Fullscreen'})).toBeVisible();
+ await page.getByRole('button',{name:'Video settings'}).click();
+ await expect(page.locator('.video-menu-heading')).toHaveText('Cài đặt');
+ await expect(page.locator('.video-menu-row')).toHaveCount(6);
+ await expect(page.locator('.video-menu-row').first().locator('svg')).toHaveCount(2);
+ const menuTop=await page.locator('.video-menu').evaluate(el=>el.getBoundingClientRect().top);
+ const playerTop=await page.locator('.player-panel').evaluate(el=>el.getBoundingClientRect().top);
+ expect(menuTop).toBeGreaterThanOrEqual(playerTop);
+ mkdirSync(resolve('visual-results'),{recursive:true});
+ await page.locator('.player-panel').screenshot({path:resolve('visual-results/player-settings.png')});
+ await page.setViewportSize({width:390,height:844});
+ expect(await page.locator('.video-menu').evaluate(el=>el.getBoundingClientRect().top)).toBeGreaterThanOrEqual(await page.locator('.player-panel').evaluate(el=>el.getBoundingClientRect().top));
+ await page.locator('.video-menu-row').first().click({timeout:5000});
+ await expect(page.locator('.menu-back')).toContainText('Tốc độ phát');
+});
+
 test('upload video, select audio, edit transcript and export',async({page})=>{
  await page.goto('/');
  await page.getByRole('button',{name:'Tạo bài học mới'}).first().click();
@@ -94,7 +115,7 @@ test('provider choices persist and player controls work',async({page})=>{
  await page.getByRole('dialog').getByRole('button',{name:'Tải video lên'}).click();
  await expect(page.getByRole('button',{name:'Fullscreen'})).toBeVisible();
  await page.getByRole('button',{name:'Video settings'}).click();
- await page.getByRole('button',{name:/Tốc độ phát/}).click();
+ await page.getByRole('button',{name:/Tốc độ phát/}).click({timeout:5000});
  await page.getByRole('button',{name:'1.5×'}).click();
  expect(await page.locator('video').evaluate(el=>(el as HTMLVideoElement).playbackRate)).toBe(1.5);
  await page.getByRole('button',{name:'Video settings'}).click();
