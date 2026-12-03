@@ -5,7 +5,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrig
 import { VideoPlayer } from './components/VideoPlayer';
 import { PerformanceReport } from './components/PerformanceReport';
 import { subtitlePages, translationPages } from './subtitle-layout';
-import { displayTimingForRange, renderableTiming } from './karaoke-timing';
+import { displayTimingForRange, renderableTiming, withLegacyOffsets } from './karaoke-timing';
 import { ProviderSettings, type PipelineSettings } from './components/ProviderSettings';
 import { Theme as AstryxTheme } from '@astryxdesign/core/theme';
 import { Button as AstryxButton } from '@astryxdesign/core/Button';
@@ -43,16 +43,18 @@ const demo:Project = {id:'sample',name:'Một ngày ở Tokyo',duration:43,audio
  {id:'d3',start:11,end:16,japanese:'近[ちか]くの公園[こうえん]に行[い]きましょう。',vietnamese:'Hãy đến công viên gần đây.',speaker:'',timing:[]}
 ]};
 function rubyText(source:string){const chunks=source.split(/([々〆〇ヶ一-龯]+\[[^\[\]]+\])/g).filter(Boolean);return chunks.map((s,i)=>{const m=s.match(/^([々〆〇ヶ一-龯]+)\[([^\[\]]+)\]$/);return m?<ruby key={i}>{m[1]}<rt>{m[2]}</rt></ruby>:<React.Fragment key={i}>{s}</React.Fragment>})}
-const karaokeCache=new WeakMap<Segment,{limit:number;timing:Timing[];pages:ReturnType<typeof subtitlePages>;translations:string[]}>();
+const karaokeCache=new WeakMap<Segment,{limit:number;timing:Timing[];blocked:Timing[];pages:ReturnType<typeof subtitlePages>;translations:string[]}>();
 function alignedText(s:Segment,currentTime:number){
  const limit=window.innerWidth<600?13:21;
  let cached=karaokeCache.get(s);
  if(!cached||cached.limit!==limit){
   const pages=subtitlePages(s.japanese,limit);
-  cached={limit,timing:renderableTiming(s.japanese,s.start,s.end,s.timing||[],s.alignment_status),pages,translations:translationPages(pages,s.vietnamese)};
+  const timing=renderableTiming(s.japanese,s.start,s.end,s.timing||[],s.alignment_status);
+  const blocked=withLegacyOffsets(s.japanese,s.timing||[]).filter(t=>t.char_start!==undefined&&!timing.includes(t)&&!timing.some(v=>v.char_start===t.char_start&&v.char_end===t.char_end));
+  cached={limit,timing,blocked,pages,translations:translationPages(pages,s.vietnamese)};
   karaokeCache.set(s,cached);
  }
- const {timing,pages}=cached;
+ const {timing,blocked,pages}=cached;
  const valid=timing.length>0;
  const activeToken=valid?timing.find(t=>t.status!=='unaligned'&&currentTime>=t.start&&currentTime<t.end):undefined;
  const pastToken=valid?[...timing].reverse().find(t=>t.status!=='unaligned'&&currentTime>=t.end):undefined;
@@ -69,7 +71,7 @@ function alignedText(s:Segment,currentTime:number){
    const match=atom.match(/^([々〆〇ヶ一-龯]+)\[([^\[\]]+)\]$/);
    const length=match?match[1].length:atom.length;
    const a=cursor,b=cursor+length;cursor=b;
-   const tokens=valid?displayTimingForRange(timing,a,b):[];
+   const tokens=valid?displayTimingForRange(timing,a,b,blocked):[];
    const state=tokens.some(t=>currentTime>=t.start&&currentTime<t.end)?'active':tokens.length&&tokens.every(t=>currentTime>=t.end)?'completed':'upcoming';
    return <span className={`karaoke-token ${state}`} data-start={tokens.length?Math.min(...tokens.map(t=>t.start)):undefined} data-end={tokens.length?Math.max(...tokens.map(t=>t.end)):undefined} key={j}>{match?<ruby>{match[1]}<rt>{match[2]}</rt></ruby>:atom}</span>;
   })}</span>;
@@ -79,6 +81,15 @@ function alignedText(s:Segment,currentTime:number){
 function captionContent(s:Segment|undefined,currentTime:number){
  const caption=s?alignedText(s,currentTime):null;
  return <><div className="jp-overlay">{caption?.japanese}</div><div className="vi-overlay">{caption?.vietnamese}</div></>;
+}
+const segmentEnds=new WeakMap<Segment[],number[]>();
+function activeSegment(segments:Segment[],time:number){
+ let ends=segmentEnds.get(segments);
+ if(!ends){ends=[];let latest=-Infinity;for(const segment of segments){latest=Math.max(latest,segment.end);ends.push(latest)}segmentEnds.set(segments,ends)}
+ let low=0,high=segments.length;
+ while(low<high){const mid=(low+high)>>1;if(segments[mid].start<=time)low=mid+1;else high=mid}
+ for(let i=low-1;i>=0&&ends[i]>time;i--)if(time<segments[i].end)return segments[i];
+ return undefined;
 }
 function time(n:number){return `${Math.floor(n/60).toString().padStart(2,'0')}:${Math.floor(n%60).toString().padStart(2,'0')}`}
 async function request<T>(url:string, opts?:RequestInit):Promise<T>{const res=await fetch(url,opts);if(!res.ok){let msg='Request failed';try{const body=await res.json();msg=body.detail||msg}catch{}throw new Error(msg)}return res.status===204?undefined as T:res.json()}
@@ -107,7 +118,7 @@ function App(){
  useEffect(()=>{document.documentElement.dataset.theme=theme;localStorage.setItem('kotoba-theme',theme)},[theme]);useEffect(()=>{document.documentElement.lang=lang;localStorage.setItem('kotoba-lang',lang)},[lang]);
  const refresh=()=>request<Project[]>('/api/projects').then(list=>{setProjects(list);setProjectsError(false)}).catch(()=>setProjectsError(true));useEffect(()=>{refresh();request<PipelineSettings>('/api/settings').then(setPipeline).catch(()=>{})},[]);
  const openProject=async(p:Project)=>{setError('');setNotice(null);setNavOpen(false);setActiveId('');setCurrentTime(0);setSeekTo(undefined);setPlaying(false);if(p.id==='sample'){setCurrent(demo);setView('lesson');return}try{const loaded=await request<Project>('/api/projects/'+p.id);setCurrent(loaded);setTrack(loaded.audio_stream);setChannel(loaded.channel);setView('lesson')}catch(e){setError(String(e))}};
- const segments=current?.segments||[];const active=segments.find(s=>currentTime>=s.start&&currentTime<s.end);
+ const segments=current?.segments||[];const active=activeSegment(segments,currentTime);
  async function followDeletion(pid:string){
  for(let attempt=0;attempt<30;attempt++){
   await new Promise(resolve=>setTimeout(resolve,2000));

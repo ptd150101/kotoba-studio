@@ -32,6 +32,67 @@ def normalized(text: str) -> str:
     return ''.join(c for c in unicodedata.normalize('NFKC', text) if not unicodedata.category(c).startswith('P') and not c.isspace())
 
 
+def subtitle_pages(source: str, limit: int = 21) -> list[dict]:
+    """Mirror the web player's subtitlePages boundary policy for ASS export."""
+    atoms = re.findall(r'[々〆〇ヶ一-龯]+\[[^\[\]]+\]|.', source, re.S)
+    def size(atom):
+        return len(plain_with_offsets(atom)[0])
+    pages = []
+    cursor = offset = 0
+    minimum = max(3, limit // 4)
+    while cursor < len(atoms):
+        total = sum(map(size, atoms[cursor:]))
+        count, best, score, punctuation_cut = 0, cursor + 1, float('-inf'), False
+        for i in range(cursor, len(atoms)):
+            count += size(atoms[i])
+            if count > limit:
+                break
+            ending = plain_with_offsets(atoms[i])[0]
+            if re.search(r'[。！？!?]$', ending) and i < len(atoms) - 1:
+                best = i + 1
+                punctuation_cut = True
+                break
+            remaining = total - count
+            if re.search(r'[、，,]$', ending) and count >= 8 and remaining >= 5:
+                best = i + 1
+                punctuation_cut = True
+                break
+            if 0 < remaining < minimum:
+                continue
+            semantic = 8 if re.search(r'[、，,]$', ending) else 3 if re.search(r'[はがをにでとへもねよ]$', ending) else 0
+            value = semantic - abs(count - min(limit, total / 2)) * .4
+            if count >= min(minimum, limit / 2) and value > score:
+                score, best = value, i + 1
+        stop = best if punctuation_cut or total > limit else len(atoms)
+        part = ''.join(atoms[cursor:stop])
+        length = sum(map(size, atoms[cursor:stop]))
+        pages.append({'japanese': part, 'char_start': offset, 'char_end': offset + length})
+        cursor, offset = stop, offset + length
+    return pages or [{'japanese': source, 'char_start': 0, 'char_end': 0}]
+
+
+def display_cues(source: str, start: float, end: float, timing: list[dict]) -> list[dict]:
+    """Use the same text pages as web and word timing for each exported cue."""
+    pages = subtitle_pages(source)
+    length = max(1, pages[-1]['char_end'])
+    boundaries = [start]
+    for page in pages[:-1]:
+        next_start = next((t['start'] for t in timing if t.get('char_start', -1) >= page['char_end']), None)
+        estimate = next_start if next_start is not None else start + (end - start) * page['char_end'] / length
+        boundaries.append(min(end, max(boundaries[-1] + .01, estimate)))
+    boundaries.append(end)
+    result = []
+    for index, page in enumerate(pages):
+        left, right = page['char_start'], page['char_end']
+        words = [{**t, 'char_start': max(0, t['char_start'] - left),
+                  'char_end': min(right, t['char_end']) - left}
+                 for t in timing if t.get('char_start') is not None and
+                 t.get('char_end') is not None and left <= t['char_start'] and t['char_end'] <= right]
+        result.append({'japanese': page['japanese'], 'start': boundaries[index],
+                       'end': boundaries[index + 1], 'timing': words})
+    return result
+
+
 def map_tokens(ruby: str, raw: list[dict], offset: float, audio_end: float) -> list[dict]:
     clean, _ = plain_with_offsets(ruby)
     # Normalize one source character at a time so offsets survive width changes.

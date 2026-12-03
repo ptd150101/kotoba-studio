@@ -40,6 +40,8 @@ test('partial mismatched token stays static while valid token highlights',()=>{
  const timing=[{text:'今日',start:0,end:.3,char_start:0,char_end:2,status:'aligned'},
   {text:'学交します',start:.4,end:.7,char_start:2,char_end:7,status:'partial'}];
  expect(renderableTiming('今日学校します',0,1,timing,'partial').map(t=>t.text)).toEqual(['今日']);
+ const valid=renderableTiming('今日学校します',0,1,timing,'partial');
+ expect(displayTimingForRange(valid,2,4,timing.filter(t=>!valid.includes(t)))).toEqual([]);
 });
 
 test('legacy timing maps repeated text while retaining Ruby',()=>{
