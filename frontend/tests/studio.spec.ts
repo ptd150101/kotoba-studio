@@ -39,7 +39,10 @@ test('sample lesson displays ruby without a review queue',async({page})=>{
 
 test('player settings keep aligned rows and open the speed submenu',async({page})=>{
  await page.goto('/');
- await page.getByRole('button',{name:'Xem bài học mẫu'}).click();
+ await page.getByRole('button',{name:'Tạo bài học mới'}).first().click();
+ await page.locator('input[type=file]').setInputFiles(resolve('tests/fixtures/clip.mp4'));
+ await page.getByRole('dialog').getByRole('button',{name:'Tải video lên'}).click();
+ await expect(page.getByRole('button',{name:'Fullscreen'})).toBeVisible();
  await page.getByRole('button',{name:'Video settings'}).click();
  await expect(page.locator('.video-menu-heading')).toHaveText('Cài đặt');
  await expect(page.locator('.video-menu-row')).toHaveCount(6);
