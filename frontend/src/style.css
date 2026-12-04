@@ -179,7 +179,7 @@
 .video-menu .video-menu-selected{grid-column:4;color:#b5a2ff!important}
 .video-menu-divider{height:1px;margin:8px -8px;background:rgba(255,255,255,.12)}
 .video-menu .menu-back{display:flex;gap:15px;min-height:46px;padding:9px 12px;margin-bottom:7px;font-size:14px;font-weight:650;border-bottom:1px solid rgba(255,255,255,.12)}
-.video-menu .video-menu-option{min-height:43px;padding:9px 13px;font-size:13px}.video-menu-option>svg:first-child{color:#b5a2ff}
+.video-menu .video-menu-option{display:grid;grid-template-columns:18px minmax(0,1fr);align-items:center;justify-content:start;min-height:43px;padding:9px 13px;font-size:13px}.video-menu .video-menu-option>svg:last-child{margin-left:0}.video-menu-option>svg:first-child{color:#b5a2ff}
 .video-menu button:hover,.video-menu button:focus-visible{background:rgba(255,255,255,.12)}.video-menu button:focus-visible{outline:2px solid #b5a2ff;outline-offset:-2px}
 .video-menu-note{margin:7px -8px -8px;padding:12px 19px;border-top:1px solid rgba(255,255,255,.12);font-size:11px;color:#aaa8b0}
 .player-panel{position:relative;z-index:2;overflow:visible}
