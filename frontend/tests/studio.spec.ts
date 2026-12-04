@@ -56,6 +56,21 @@ test('player settings keep aligned rows and open the speed submenu',async({page}
  expect(await page.locator('.video-menu').evaluate(el=>el.getBoundingClientRect().top)).toBeGreaterThanOrEqual(await page.locator('.player-panel').evaluate(el=>el.getBoundingClientRect().top));
  await page.locator('.video-menu-row').first().click({timeout:5000});
  await expect(page.locator('.menu-back')).toContainText('Tốc độ phát');
+ const optionTextPositions=async()=>page.locator('.video-menu-option').evaluateAll(options=>options.map(option=>{
+  const text=[...option.childNodes].find(node=>node.nodeType===Node.TEXT_NODE&&node.textContent?.trim());
+  if(!text)throw Error('Option label missing');
+  const range=document.createRange();range.selectNodeContents(text);
+  return Math.round(range.getBoundingClientRect().left);
+ }));
+ const aligned=async()=>{const positions=await optionTextPositions();expect(Math.max(...positions)-Math.min(...positions)).toBeLessThanOrEqual(1)};
+ await aligned();
+ await page.locator('.menu-back').click();
+ await page.locator('.video-menu-row').nth(1).click();
+ await aligned();
+ await page.getByRole('button',{name:'Song ngữ'}).click();
+ await page.getByRole('button',{name:'Video settings'}).click();
+ await page.locator('.video-menu-row').nth(1).click();
+ await aligned();
 });
 
 test('upload video, select audio, edit transcript and export',async({page})=>{
