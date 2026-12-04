@@ -3,12 +3,12 @@ import { Captions, Check, ChevronLeft, ChevronRight, Gauge, Maximize, Minimize, 
 
 type Segment = {start:number;end:number;vietnamese:string};
 const clock=(n:number)=>`${Math.floor(n/60).toString().padStart(2,'0')}:${Math.floor(n%60).toString().padStart(2,'0')}`;
-export function VideoPlayer({src,poster,duration,active,currentTime,onTime,seekTo,renderSubtitles,lang}:{src:string;poster?:string;duration:number;active?:Segment;currentTime:number;onTime:(n:number)=>void;seekTo?:{time:number;id:number};renderSubtitles:(time:number)=>React.ReactNode;lang:'vi'|'en'|'ja'}){
+export function VideoPlayer({src,poster,duration,active,currentTime,onTime,seekTo,renderSubtitles,lang,theater,onTheaterChange}:{src:string;poster?:string;duration:number;active?:Segment;currentTime:number;onTime:(n:number)=>void;seekTo?:{time:number;id:number};renderSubtitles:(time:number)=>React.ReactNode;lang:'vi'|'en'|'ja';theater:boolean;onTheaterChange:(value:boolean)=>void}){
  const player=useRef<HTMLDivElement>(null);const video=useRef<HTMLVideoElement>(null);
  const subtitleSize=useRef<number>(Math.min(150,Math.max(70,Number(localStorage.getItem('kotoba-subtitle-size'))||100)));
  const speedValue=useRef(1);
  const [ready,setReady]=useState(false),[videoError,setVideoError]=useState(false);
- const [playing,setPlaying]=useState(false),[menu,setMenu]=useState<'main'|'speed'|'captions'|'size'|null>(null),[speed,setSpeed]=useState(1),[volume,setVolume]=useState(1),[muted,setMuted]=useState(false),[captions,setCaptions]=useState<'both'|'japanese'|'off'>('both'),[full,setFull]=useState(false),[pseudoFull,setPseudoFull]=useState(false),[theater,setTheater]=useState(false),[loop,setLoop]=useState(false),[loopTarget,setLoopTarget]=useState<Segment|undefined>();
+ const [playing,setPlaying]=useState(false),[menu,setMenu]=useState<'main'|'speed'|'captions'|'size'|null>(null),[speed,setSpeed]=useState(1),[volume,setVolume]=useState(1),[muted,setMuted]=useState(false),[captions,setCaptions]=useState<'both'|'japanese'|'off'>('both'),[full,setFull]=useState(false),[pseudoFull,setPseudoFull]=useState(false),[loop,setLoop]=useState(false),[loopTarget,setLoopTarget]=useState<Segment|undefined>();
  const [frameTime,setFrameTime]=useState(currentTime);
  const loopRef=useRef({loop,target:loopTarget});loopRef.current={loop,target:loopTarget};
  const label=(vi:string,en:string,ja:string)=>lang==='vi'?vi:lang==='ja'?ja:en;
@@ -44,7 +44,7 @@ export function VideoPlayer({src,poster,duration,active,currentTime,onTime,seekT
   <button className="video-menu-row" onClick={()=>setMenu('size')}><Type size={19}/><span className="video-menu-label">{label('Cỡ phụ đề','Subtitle size','字幕サイズ')}</span><span className="video-menu-value">{subtitleSize.current}%</span><ChevronRight size={17}/></button>
   <div className="video-menu-divider"/>
   <button className="video-menu-row" onClick={()=>{if(!loop)setLoopTarget(active);setLoop(v=>!v);setMenu(null)}}><Repeat2 size={19}/><span className="video-menu-label">{label('Lặp câu','Loop line','文をリピート')}</span>{loop&&<Check className="video-menu-selected" size={18}/>}</button>
-  <button className="video-menu-row" onClick={()=>{setTheater(v=>!v);setMenu(null)}}><RectangleHorizontal size={19}/><span className="video-menu-label">{label('Chế độ rạp','Theater mode','シアターモード')}</span>{theater&&<Check className="video-menu-selected" size={18}/>}</button>
+  <button className="video-menu-row" aria-pressed={theater} onClick={()=>{onTheaterChange(!theater);setMenu(null)}}><RectangleHorizontal size={19}/><span className="video-menu-label">{label('Chế độ rạp','Theater mode','シアターモード')}</span>{theater&&<Check className="video-menu-selected" size={18}/>}</button>
   <button className="video-menu-row" onClick={async()=>{setMenu(null);if(video.current&&document.pictureInPictureEnabled)await video.current.requestPictureInPicture().catch(()=>{})}}><PictureInPicture2 size={19}/><span className="video-menu-label">{label('Hình trong hình','Picture in picture','ピクチャーインピクチャー')}</span></button>
  </>:<>
   <button className="menu-back" onClick={()=>setMenu('main')}><ChevronLeft size={19}/>{menu==='speed'?label('Tốc độ phát','Playback speed','再生速度'):menu==='size'?label('Cỡ phụ đề','Subtitle size','字幕サイズ'):label('Phụ đề','Subtitles','字幕')}</button>

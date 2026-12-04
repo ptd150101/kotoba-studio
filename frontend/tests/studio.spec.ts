@@ -73,6 +73,36 @@ test('player settings keep aligned rows and open the speed submenu',async({page}
  await aligned();
 });
 
+test('theater mode expands the player and puts transcript below without remounting video',async({page})=>{
+ await page.setViewportSize({width:1440,height:900});
+ await page.goto('/');
+ await page.getByRole('button',{name:'Tạo bài học mới'}).first().click();
+ await page.locator('input[type=file]').setInputFiles(resolve('tests/fixtures/clip.mp4'));
+ await page.getByRole('dialog').getByRole('button',{name:'Tải video lên'}).click();
+ await expect(page.getByRole('button',{name:'Video settings'})).toBeVisible();
+ const normalWidth=(await page.locator('.player-panel').boundingBox())!.width;
+ await page.locator('video').evaluate(el=>{(el as HTMLVideoElement).currentTime=1});
+ await page.getByRole('button',{name:'Video settings'}).click();
+ await page.getByRole('button',{name:'Chế độ rạp'}).click();
+ await expect(page.locator('.lesson-grid')).toHaveClass(/theater-layout/);
+ expect((await page.locator('.player-panel').boundingBox())!.width).toBeGreaterThan(normalWidth*1.3);
+ const player=(await page.locator('.player-panel').boundingBox())!;
+ const transcript=(await page.locator('.transcript-panel').boundingBox())!;
+ expect(transcript.y).toBeGreaterThanOrEqual(player.y+player.height);
+ expect(await page.locator('video').evaluate(el=>(el as HTMLVideoElement).currentTime)).toBeCloseTo(1,0);
+ mkdirSync(resolve('visual-results'),{recursive:true});
+ await page.locator('.lesson-grid').screenshot({path:resolve('visual-results/theater-desktop.png')});
+ await page.getByRole('button',{name:'Video settings'}).click();
+ await expect(page.getByRole('button',{name:'Chế độ rạp'})).toHaveAttribute('aria-pressed','true');
+ await page.getByRole('button',{name:'Chế độ rạp'}).click();
+ await expect(page.locator('.lesson-grid')).not.toHaveClass(/theater-layout/);
+ await page.setViewportSize({width:390,height:844});
+ await page.getByRole('button',{name:'Video settings'}).click();
+ await page.getByRole('button',{name:'Chế độ rạp'}).click();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+ await page.locator('.player-panel').screenshot({path:resolve('visual-results/theater-mobile.png')});
+});
+
 test('upload video, select audio, edit transcript and export',async({page})=>{
  await page.goto('/');
  await page.getByRole('button',{name:'Tạo bài học mới'}).first().click();
