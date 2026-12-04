@@ -131,6 +131,17 @@ test('provider choices persist and player controls work',async({page})=>{
  await expect(page.getByRole('button',{name:'Fullscreen'})).toBeVisible();
  await page.getByRole('button',{name:'Video settings'}).click();
  await page.getByRole('button',{name:/Tốc độ phát/}).click({timeout:5000});
+ const speedMenu=page.locator('.video-menu');
+ const menuBox=await speedMenu.boundingBox();
+ await page.locator('#playback-speed').fill('1.35');
+ await expect(page.locator('#playback-speed-value')).toHaveText('1.35×');
+ expect(await page.locator('video').evaluate(el=>(el as HTMLVideoElement).playbackRate)).toBe(1.35);
+ await page.locator('#playback-speed').press('ArrowRight');
+ await expect(page.locator('#playback-speed-value')).toHaveText('1.4×');
+ expect(await page.locator('video').evaluate(el=>(el as HTMLVideoElement).playbackRate)).toBe(1.4);
+ expect(await speedMenu.boundingBox()).toEqual(menuBox);
+ mkdirSync(resolve('visual-results'),{recursive:true});
+ await speedMenu.screenshot({path:resolve('visual-results/player-speed-slider.png')});
  await page.getByRole('button',{name:'1.5×'}).click();
  expect(await page.locator('video').evaluate(el=>(el as HTMLVideoElement).playbackRate)).toBe(1.5);
  await page.getByRole('button',{name:'Video settings'}).click();
