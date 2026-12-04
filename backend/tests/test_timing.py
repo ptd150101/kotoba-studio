@@ -128,8 +128,13 @@ def test_ass_uses_offsets_and_ruby_timing_when_available():
                             {'text':'れ','start_time':.9,'end_time':1.1}],0,2)
     ass=make_ass([{'start':0,'end':2,'japanese':text,'vietnamese':'Nắng',
                    'timing':tokens,'alignment_status':'aligned'}])
-    assert ass.count('\\k')>=4
+    assert ass.count('\\kf')>=4
     assert 'きょう' in ass and '晴' in ass
+    japanese=next(line for line in ass.splitlines() if ',Japanese,' in line)
+    ruby=next(line for line in ass.splitlines() if ',Ruby,' in line)
+    for line in (japanese,ruby):
+        assert r'\1c&H0000D8FF&\2c&H00FFFFFF&' in line
+        assert r'\kf' in line
 
 
 def test_ass_groups_untimed_particle_and_punctuation_with_neighboring_word():
@@ -140,8 +145,16 @@ def test_ass_groups_untimed_particle_and_punctuation_with_neighboring_word():
     ass=make_ass([{'start':0,'end':2,'japanese':text,'vietnamese':'Ăn sushi.',
                    'timing':tokens,'alignment_status':'partial'}])
     japanese=next(line for line in ass.splitlines() if ',Japanese,' in line)
-    assert r'{\k40}「寿司を' in japanese
-    assert r'{\k60}食べます。' in japanese
+    assert r'{\kf40}「寿司を' in japanese
+    assert r'{\kf60}食べます。' in japanese
+
+
+def test_ass_unaligned_text_stays_white_without_karaoke_override():
+    from app.main import make_ass
+    ass=make_ass([{'start':0,'end':2,'japanese':'日本語[にほんご]です。','vietnamese':'Tiếng Nhật.',
+                   'timing':[],'alignment_status':'failed'}])
+    japanese=next(line for line in ass.splitlines() if ',Japanese,' in line)
+    assert r'\1c' not in japanese and r'\kf' not in japanese
 
 
 def test_renderable_timing_rejects_failed_and_mismatched_text():

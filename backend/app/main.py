@@ -909,7 +909,7 @@ def ass_ruby_events(s, start, end):
             a=min(t['start'] for t in tokens);b=max(t['end'] for t in tokens)
             delay=max(0,round((a-s['start'])*100))
             length=max(1,round((b-a)*100))
-            reading=f'{{\\k{delay}}}{{\\k{length}}}{reading}'
+            reading=f'{{\\1c&H0000D8FF&\\2c&H00FFFFFF&\\k{delay}}}{{\\kf{length}}}{reading}'
         events.append(f'Dialogue: 1,{start},{end},Ruby,,0,0,0,,{{\\an2\\pos({x},868)}}{reading}\n')
     return events
 
@@ -952,10 +952,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     if position:pieces.append(prefix)
                     gap=max(0,round((token['start']-cursor)*100))
                     if gap:pieces.append('{\\k'+str(gap)+'}')
-                    pieces.append('{\\k'+str(max(1,round((token['end']-token['start'])*100)))+'}'+(prefix if not position else '')+ass_escape(clean[left:right]))
+                    pieces.append('{\\kf'+str(max(1,round((token['end']-token['start'])*100)))+'}'+(prefix if not position else '')+ass_escape(clean[left:right]))
                     position=right;cursor=token['end']
                 pieces.append(ass_escape(clean[position:]))
-                japanese=''.join(pieces)
+                japanese='{\\1c&H0000D8FF&\\2c&H00FFFFFF&}'+''.join(pieces)
             if japanese.strip():
                 lines.append(f'Dialogue: 0,{a},{b},Japanese,,0,0,0,,{japanese}\n')
             lines.extend(ass_ruby_events({**part,'alignment_status':'aligned' if timing else 'failed'},a,b))
