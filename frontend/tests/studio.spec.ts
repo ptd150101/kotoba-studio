@@ -45,7 +45,7 @@ test('player settings keep aligned rows and open the speed submenu',async({page}
  await expect(page.getByRole('button',{name:'Fullscreen'})).toBeVisible();
  await page.getByRole('button',{name:'Video settings'}).click();
  await expect(page.locator('.video-menu-heading')).toHaveText('Cài đặt');
- await expect(page.locator('.video-menu-row')).toHaveCount(6);
+ await expect(page.locator('.video-menu-row')).toHaveCount(7);
  await expect(page.locator('.video-menu-row').first().locator('svg')).toHaveCount(2);
  const menuTop=await page.locator('.video-menu').evaluate(el=>el.getBoundingClientRect().top);
  const playerTop=await page.locator('.player-panel').evaluate(el=>el.getBoundingClientRect().top);
