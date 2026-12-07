@@ -1,5 +1,6 @@
 import shutil
 import time
+import threading
 import uuid
 import wave
 
@@ -86,6 +87,44 @@ def test_api_invalidates_audio_when_translation_changes(tmp_path,monkeypatch):
         assert client.get(f'/api/projects/{pid}/narration').json()['state']=='stale'
         assert client.get(f'/api/projects/{pid}/narration/audio').status_code==404
     finally:
+        with main.database() as db:
+            db.execute('DELETE FROM narration_jobs WHERE project_id=?',(pid,))
+            db.execute('DELETE FROM segments WHERE project_id=?',(pid,))
+            db.execute('DELETE FROM projects WHERE id=?',(pid,))
+
+
+@pytest.mark.skipif(not shutil.which('ffmpeg'), reason='FFmpeg required')
+def test_cancel_generation_stops_before_next_line(tmp_path,monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main,narration
+    pid=str(uuid.uuid4()); started=threading.Event(); resume=threading.Event(); calls=[]
+    monkeypatch.setattr(main,'ROOT',tmp_path)
+    monkeypatch.setattr(main,'narration_version',lambda:'3.8.5')
+    def fake_tts(text,path):
+        calls.append(text);started.set();assert resume.wait(5)
+        with wave.open(str(path),'wb') as file:
+            file.setnchannels(1);file.setsampwidth(2);file.setframerate(RATE);file.writeframes(b'\0\0'*RATE)
+    actual=narration.build_track
+    monkeypatch.setattr(narration,'build_track',lambda *args:actual(*args,synthesize_clip=fake_tts))
+    with main.database() as db:
+        db.execute("INSERT INTO projects(id,name,duration,audio_streams) VALUES(?,?,?,?)",(pid,'Cancel test',4,'[]'))
+        for i in range(2):
+            db.execute('INSERT INTO segments(id,project_id,start,end,japanese,vietnamese) VALUES(?,?,?,?,?,?)',
+                       (str(uuid.uuid4()),pid,i*2,i*2+1.5,'はい',f'Line {i}'))
+    client=TestClient(main.app)
+    try:
+        assert client.post(f'/api/projects/{pid}/narration').status_code==202
+        assert started.wait(5)
+        assert client.post(f'/api/projects/{pid}/narration/cancel').json()['state']=='cancelling'
+        resume.set()
+        for _ in range(100):
+            state=client.get(f'/api/projects/{pid}/narration').json()['state']
+            if state=='cancelled':break
+            time.sleep(.05)
+        assert state=='cancelled' and calls==['Line 0']
+        assert client.get(f'/api/projects/{pid}/narration/audio').status_code==404
+    finally:
+        resume.set()
         with main.database() as db:
             db.execute('DELETE FROM narration_jobs WHERE project_id=?',(pid,))
             db.execute('DELETE FROM segments WHERE project_id=?',(pid,))
