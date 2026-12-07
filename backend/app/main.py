@@ -74,7 +74,7 @@ with database() as db:
       project_id TEXT PRIMARY KEY, state TEXT NOT NULL, step TEXT NOT NULL DEFAULT '',
       completed INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0,
       error TEXT NOT NULL DEFAULT '', details TEXT NOT NULL DEFAULT '{}')""")
-    db.execute("UPDATE narration_jobs SET state='interrupted' WHERE state IN ('queued','running')")
+    db.execute("UPDATE narration_jobs SET state='interrupted' WHERE state IN ('queued','running','cancelling')")
     columns = {row['name'] for row in db.execute('PRAGMA table_info(processing_jobs)')}
     for column, definition in {'detail': "TEXT NOT NULL DEFAULT ''", 'completed': 'INTEGER NOT NULL DEFAULT 0',
                                'total': 'INTEGER NOT NULL DEFAULT 0', 'updated_at': 'REAL NOT NULL DEFAULT 0'}.items():
@@ -88,6 +88,7 @@ RUNNING: dict[str, subprocess.Popen] = {}
 CANCELLED: set[str] = set()
 NARRATION_LOCK = threading.Lock()
 NARRATION_CPU_LOCK = threading.Lock()
+NARRATION_CANCELLED: set[str] = set()
 
 def job_row(job_id):
     with database() as db:
@@ -429,7 +430,7 @@ def delete_project(pid: str):
             active = db.execute("SELECT 1 FROM processing_jobs WHERE project_id=? AND state IN ('queued','running','cancelling')", (pid,)).fetchone()
             if active:
                 raise HTTPException(409, 'Wait for processing to finish before deleting this lesson')
-            dubbing = db.execute("SELECT 1 FROM narration_jobs WHERE project_id=? AND state IN ('queued','running')",(pid,)).fetchone()
+            dubbing = db.execute("SELECT 1 FROM narration_jobs WHERE project_id=? AND state IN ('queued','running','cancelling')",(pid,)).fetchone()
             if dubbing:
                 raise HTTPException(409,'Wait for narration to finish before deleting this lesson')
             db.execute('DELETE FROM segments WHERE project_id=?', (pid,))
@@ -485,7 +486,7 @@ def narration_status(pid: str):
     manifest = folder / (digest + '.json')
     with database() as db:
         job = db.execute('SELECT * FROM narration_jobs WHERE project_id=?',(pid,)).fetchone()
-    if job and job['state'] in ('queued','running'):
+    if job and job['state'] in ('queued','running','cancelling'):
         return {'state':job['state'],'step':job['step'],'completed':job['completed'],
                 'total':job['total'],'installed':bool(model)}
     if manifest.is_file() and (folder / (digest + '.m4a')).is_file():
@@ -508,22 +509,39 @@ def start_narration(pid: str):
             if db.execute("SELECT 1 FROM processing_jobs WHERE project_id=? AND state IN ('queued','running','cancelling')",(pid,)).fetchone():
                 raise HTTPException(409,'Wait for subtitle processing to finish before generating narration')
             job = db.execute('SELECT state FROM narration_jobs WHERE project_id=?',(pid,)).fetchone()
-            if job and job['state'] in ('queued','running'):
+            if job and job['state'] in ('queued','running','cancelling'):
                 raise HTTPException(409,'Narration is already being generated')
             db.execute("INSERT OR REPLACE INTO narration_jobs(project_id,state,step,total) VALUES(?,'queued','queued',?)",
                        (pid,sum(bool(r['vietnamese'].strip()) for r in rows)))
         threading.Thread(target=_generate_narration,args=(pid,project,rows,model),daemon=True).start()
     return {'state':'queued'}
 
+@app.post('/api/projects/{pid}/narration/cancel')
+def cancel_narration(pid: str):
+    project_or_404(pid)
+    with database() as db:
+        db.execute('BEGIN IMMEDIATE')
+        job=db.execute('SELECT state FROM narration_jobs WHERE project_id=?',(pid,)).fetchone()
+        if not job or job['state'] not in ('queued','running'):
+            raise HTTPException(409,'No narration generation is running')
+        NARRATION_CANCELLED.add(pid)
+        db.execute("UPDATE narration_jobs SET state='cancelling',step='cancelling' WHERE project_id=?",(pid,))
+    return {'state':'cancelling'}
+
 def _generate_narration(pid,project,rows,model):
     folder = narration_folder(pid)
     def progress(completed,total,step):
+        if pid in NARRATION_CANCELLED:
+            return
         with database() as db:
             db.execute("UPDATE narration_jobs SET state='running',step=?,completed=?,total=? WHERE project_id=?",
                        (step,completed,total,pid))
     try:
         with NARRATION_CPU_LOCK:  # CPU ONNX instance is shared; do not run two projects simultaneously.
-            output, details = narration.build_track(project,rows,folder,model,progress,lambda: not project_exists(pid))
+            output, details = narration.build_track(project,rows,folder,model,progress,
+                                                     lambda: pid in NARRATION_CANCELLED or not project_exists(pid))
+            if pid in NARRATION_CANCELLED:
+                raise InterruptedError('Narration cancelled')
             latest_project,latest_rows = narration_snapshot(pid)
             if narration.fingerprint(latest_project,latest_rows,model) != details['fingerprint']:
                 raise RuntimeError('Translations or audio changed; generate narration again')
@@ -535,10 +553,14 @@ def _generate_narration(pid,project,rows,model):
             with database() as db:
                 db.execute("UPDATE narration_jobs SET state='done',step='complete',completed=?,total=?,details=?,error='' WHERE project_id=?",
                            (details['completed'],details['total'],json.dumps(details),pid))
+    except InterruptedError:
+        with database() as db:
+            db.execute("UPDATE narration_jobs SET state='cancelled',step='cancelled' WHERE project_id=?",(pid,))
     except Exception as exc:
         with database() as db:
             db.execute("UPDATE narration_jobs SET state='failed',step='failed',error=? WHERE project_id=?",(str(exc)[-500:],pid))
     finally:
+        NARRATION_CANCELLED.discard(pid)
         for path in folder.glob('*.working.*'):
             path.unlink(missing_ok=True)
 
