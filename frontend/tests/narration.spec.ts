@@ -1,5 +1,6 @@
 import {test,expect} from '@playwright/test';
 import {resolve} from 'node:path';
+import {mkdirSync} from 'node:fs';
 
 test('narration is generated on demand, toggles, and keeps the original-audio level',async({page})=>{
  let generated=false;
@@ -25,6 +26,8 @@ test('narration is generated on demand, toggles, and keeps the original-audio le
  await expect(page.getByRole('button',{name:'Thuyết minh: Bật'})).toHaveAttribute('aria-pressed','true');
  await page.locator('#original-level').fill('0.5');
  await expect(page.locator('.narration-controls output')).toHaveText('50%');
+ mkdirSync(resolve('visual-results'),{recursive:true});
+ await page.locator('.player-panel').screenshot({path:resolve('visual-results/narration-menu.png')});
  await page.getByRole('button',{name:'Thuyết minh: Bật'}).click();
  await expect(page.getByRole('button',{name:'Thuyết minh: Tắt'})).toHaveAttribute('aria-pressed','false');
 });
