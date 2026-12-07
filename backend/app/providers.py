@@ -24,6 +24,7 @@ SPECS = {
     'ruby': dict(group='asr', name='Ruby-ASR 1.7B', packages=['qwen-asr', 'huggingface_hub'], modules=['qwen_asr', 'huggingface_hub'], repo='hshispeech/Ruby-ASR-1.7B', pattern='subtitle/*,verbatim/*'),
     'qwen-aligner': dict(group='alignment', name='Qwen3 Forced Aligner', packages=['qwen-asr', 'huggingface_hub'], modules=['qwen_asr', 'huggingface_hub'], repo='Qwen/Qwen3-ForcedAligner-0.6B'),
     'hy-mt3': dict(group='translation', name='Hy-MT3 Q8_0', packages=['huggingface_hub'], modules=['huggingface_hub'], repo='tencent/Hy-MT3-1.8B-GGUF', pattern='Hy-MT3-1.8B-Q8_0.gguf', service=True),
+    'vieneu': dict(group='narration', name='VieNeu-TTS v3 Turbo (CPU)', packages=['vieneu>=3.8,<4'], modules=['vieneu']),
 }
 JOBS: dict[str, dict] = {}
 LOCK = threading.Lock()
