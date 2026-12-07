@@ -167,6 +167,7 @@
 .player-shell:fullscreen .video-stage .vi-overlay{font-size:calc(clamp(17px,2vw,30px) * var(--subtitle-scale,1))}
 .subtitle-size-control{padding:12px 10px 14px}.subtitle-size-control label{display:flex;justify-content:space-between;font-size:12px;font-weight:700}.subtitle-size-control output{font-variant-numeric:tabular-nums}.subtitle-size-control input{width:100%;margin:13px 0 0;accent-color:#a893ff;cursor:pointer}
 .playback-speed-control{padding:12px 13px 14px;border-bottom:1px solid rgba(255,255,255,.12)}.playback-speed-control label{display:flex;justify-content:space-between;gap:12px;font-size:12px;font-weight:700}.playback-speed-control output{min-width:4ch;text-align:right;font-variant-numeric:tabular-nums}.playback-speed-control input{display:block;width:100%;margin:13px 0 0;accent-color:#a893ff;cursor:pointer}
+.narration-controls{display:grid;gap:10px;padding:10px 13px 15px;min-height:125px}.narration-controls label{display:flex;justify-content:space-between;font-size:12px;font-weight:700}.narration-controls input{width:100%;accent-color:var(--color-primary,#a893ff)}.narration-controls p{font-size:12px;line-height:1.4;margin:0;color:inherit}.narration-controls button{justify-content:center}
 
 /* Player settings use a fixed icon and value grid so translated labels never move the controls. */
 .player-shell{container-type:inline-size}
