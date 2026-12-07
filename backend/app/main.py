@@ -26,6 +26,8 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from . import providers
 from .hf_credentials import get_token, save_token
+from . import narration
+from importlib.metadata import version, PackageNotFoundError
 
 ROOT = Path(os.environ.get("KOTOBA_DATA", Path(__file__).resolve().parents[1] / "data")).resolve()
 ROOT.mkdir(parents=True, exist_ok=True)
@@ -68,6 +70,11 @@ with database() as db:
     db.execute("""CREATE TABLE IF NOT EXISTS job_metrics (
       job_id TEXT NOT NULL, stage TEXT NOT NULL, duration_ms REAL NOT NULL,
       metadata TEXT NOT NULL DEFAULT '{}', PRIMARY KEY(job_id,stage))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS narration_jobs (
+      project_id TEXT PRIMARY KEY, state TEXT NOT NULL, step TEXT NOT NULL DEFAULT '',
+      completed INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0,
+      error TEXT NOT NULL DEFAULT '', details TEXT NOT NULL DEFAULT '{}')""")
+    db.execute("UPDATE narration_jobs SET state='interrupted' WHERE state IN ('queued','running')")
     columns = {row['name'] for row in db.execute('PRAGMA table_info(processing_jobs)')}
     for column, definition in {'detail': "TEXT NOT NULL DEFAULT ''", 'completed': 'INTEGER NOT NULL DEFAULT 0',
                                'total': 'INTEGER NOT NULL DEFAULT 0', 'updated_at': 'REAL NOT NULL DEFAULT 0'}.items():
@@ -79,6 +86,8 @@ JOB_LOCK = threading.RLock()
 PROCESS_SLOT = threading.Lock()  # One GPU pipeline at a time on the local machine.
 RUNNING: dict[str, subprocess.Popen] = {}
 CANCELLED: set[str] = set()
+NARRATION_LOCK = threading.Lock()
+NARRATION_CPU_LOCK = threading.Lock()
 
 def job_row(job_id):
     with database() as db:
@@ -398,6 +407,7 @@ def _cleanup_project_files(pid: str):
                      for p in ROOT.glob(pattern) if p.is_file()]
             for path in files:
                 path.unlink(missing_ok=True)
+            shutil.rmtree(narration_folder(pid), ignore_errors=False) if narration_folder(pid).exists() else None
             with database() as db:
                 db.execute("UPDATE deletion_jobs SET state='done',error='',updated_at=? WHERE project_id=?",
                            (time.time(),pid))
@@ -419,9 +429,13 @@ def delete_project(pid: str):
             active = db.execute("SELECT 1 FROM processing_jobs WHERE project_id=? AND state IN ('queued','running','cancelling')", (pid,)).fetchone()
             if active:
                 raise HTTPException(409, 'Wait for processing to finish before deleting this lesson')
+            dubbing = db.execute("SELECT 1 FROM narration_jobs WHERE project_id=? AND state IN ('queued','running')",(pid,)).fetchone()
+            if dubbing:
+                raise HTTPException(409,'Wait for narration to finish before deleting this lesson')
             db.execute('DELETE FROM segments WHERE project_id=?', (pid,))
             db.execute('DELETE FROM job_metrics WHERE job_id IN (SELECT id FROM processing_jobs WHERE project_id=?)',(pid,))
             db.execute('DELETE FROM processing_jobs WHERE project_id=?', (pid,))
+            db.execute('DELETE FROM narration_jobs WHERE project_id=?',(pid,))
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='subtitle_backups'").fetchone():
                 db.execute('DELETE FROM subtitle_backups WHERE project_id=?', (pid,))
             db.execute('DELETE FROM projects WHERE id=?', (pid,))
@@ -444,6 +458,100 @@ def get_project(pid: str):
     with database() as db:
         segments = db.execute('SELECT * FROM segments WHERE project_id=? ORDER BY start,id', (pid,)).fetchall()
     return {**serialize_project(row), 'segments': [serialize_segment(s) for s in segments]}
+
+def narration_snapshot(pid):
+    with database() as db:
+        project = db.execute('SELECT * FROM projects WHERE id=?',(pid,)).fetchone()
+        if project is None:
+            raise HTTPException(404,'Project not found')
+        rows = db.execute('SELECT id,start,end,vietnamese FROM segments WHERE project_id=? ORDER BY start,id',(pid,)).fetchall()
+    return dict(project), [dict(row) for row in rows]
+
+def narration_version():
+    try:
+        return version('vieneu')
+    except PackageNotFoundError:
+        return None
+
+def narration_folder(pid):
+    return ROOT / 'narration' / pid
+
+@app.get('/api/projects/{pid}/narration')
+def narration_status(pid: str):
+    project, rows = narration_snapshot(pid)
+    model = narration_version()
+    digest = narration.fingerprint(project,rows,model or 'unavailable')
+    folder = narration_folder(pid)
+    manifest = folder / (digest + '.json')
+    with database() as db:
+        job = db.execute('SELECT * FROM narration_jobs WHERE project_id=?',(pid,)).fetchone()
+    if job and job['state'] in ('queued','running'):
+        return {'state':job['state'],'step':job['step'],'completed':job['completed'],
+                'total':job['total'],'installed':bool(model)}
+    if manifest.is_file() and (folder / (digest + '.m4a')).is_file():
+        details = json.loads(manifest.read_text(encoding='utf-8'))
+        return {'state':'ready','installed':bool(model),**details}
+    return {'state':('stale' if job and job['state']=='done' else job['state'] if job else 'missing'),
+            'error':job['error'] if job else '', 'installed':bool(model)}
+
+@app.post('/api/projects/{pid}/narration', status_code=202)
+def start_narration(pid: str):
+    project, rows = narration_snapshot(pid)
+    if not any(row['vietnamese'].strip() for row in rows):
+        raise HTTPException(422,'Translate at least one line before generating narration')
+    model = narration_version()
+    if not model:
+        raise HTTPException(503,'Install VieNeu-TTS in Settings first')
+    with NARRATION_LOCK:
+        with database() as db:
+            db.execute('BEGIN IMMEDIATE')
+            if db.execute("SELECT 1 FROM processing_jobs WHERE project_id=? AND state IN ('queued','running','cancelling')",(pid,)).fetchone():
+                raise HTTPException(409,'Wait for subtitle processing to finish before generating narration')
+            job = db.execute('SELECT state FROM narration_jobs WHERE project_id=?',(pid,)).fetchone()
+            if job and job['state'] in ('queued','running'):
+                raise HTTPException(409,'Narration is already being generated')
+            db.execute("INSERT OR REPLACE INTO narration_jobs(project_id,state,step,total) VALUES(?,'queued','queued',?)",
+                       (pid,sum(bool(r['vietnamese'].strip()) for r in rows)))
+        threading.Thread(target=_generate_narration,args=(pid,project,rows,model),daemon=True).start()
+    return {'state':'queued'}
+
+def _generate_narration(pid,project,rows,model):
+    folder = narration_folder(pid)
+    def progress(completed,total,step):
+        with database() as db:
+            db.execute("UPDATE narration_jobs SET state='running',step=?,completed=?,total=? WHERE project_id=?",
+                       (step,completed,total,pid))
+    try:
+        with NARRATION_CPU_LOCK:  # CPU ONNX instance is shared; do not run two projects simultaneously.
+            output, details = narration.build_track(project,rows,folder,model,progress,lambda: not project_exists(pid))
+            latest_project,latest_rows = narration_snapshot(pid)
+            if narration.fingerprint(latest_project,latest_rows,model) != details['fingerprint']:
+                raise RuntimeError('Translations or audio changed; generate narration again')
+            digest = details['fingerprint']
+            output.replace(folder / (digest + '.m4a'))
+            temp_manifest = folder / (digest + '.working.json')
+            temp_manifest.write_text(json.dumps(details),encoding='utf-8')
+            temp_manifest.replace(folder / (digest + '.json'))
+            with database() as db:
+                db.execute("UPDATE narration_jobs SET state='done',step='complete',completed=?,total=?,details=?,error='' WHERE project_id=?",
+                           (details['completed'],details['total'],json.dumps(details),pid))
+    except Exception as exc:
+        with database() as db:
+            db.execute("UPDATE narration_jobs SET state='failed',step='failed',error=? WHERE project_id=?",(str(exc)[-500:],pid))
+    finally:
+        for path in folder.glob('*.working.*'):
+            path.unlink(missing_ok=True)
+
+def project_exists(pid):
+    with database() as db:
+        return db.execute('SELECT 1 FROM projects WHERE id=?',(pid,)).fetchone() is not None
+
+@app.get('/api/projects/{pid}/narration/audio')
+def narration_audio(pid: str):
+    status = narration_status(pid)
+    if status['state'] != 'ready':
+        raise HTTPException(404,'Narration is not ready for the current translation')
+    return FileResponse(narration_folder(pid)/(status['fingerprint']+'.m4a'),media_type='audio/mp4')
 
 def require_idle_project(db,pid):
     db.execute('BEGIN IMMEDIATE')
