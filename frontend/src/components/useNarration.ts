@@ -15,7 +15,7 @@ export function useNarration(projectId:string,revision:string,video:React.RefObj
   const refresh=async()=>{
    try{const response=await fetch(`/api/projects/${projectId}/narration`);if(!response.ok)throw Error('Narration status unavailable');const data=await response.json();if(live)setStatus(old=>JSON.stringify(old)===JSON.stringify(data)?old:data)}catch(e){if(live)setError((e as Error).message)}
   };
-  void refresh();const timer=setInterval(()=>{void refresh()},status.state==='running'||status.state==='queued'?1200:5000);
+  void refresh();const timer=setInterval(()=>{void refresh()},['running','queued','cancelling'].includes(status.state)?1200:5000);
   return()=>{live=false;clearInterval(timer)};
  },[projectId,revision,status.state]);
  useEffect(()=>{
@@ -52,5 +52,11 @@ export function useNarration(projectId:string,revision:string,video:React.RefObj
    setStatus({...initial,state:'queued',installed:true});
   }catch(e){setError((e as Error).message)}
  };
- return {status,enabled,setEnabled,originalLevel,setOriginalLevel,error,generate};
+ const cancel=async()=>{
+  try{const response=await fetch(`/api/projects/${projectId}/narration/cancel`,{method:'POST'});
+   if(!response.ok)throw Error((await response.json()).detail||'Could not cancel narration');
+   setStatus(old=>({...old,state:'cancelling'}));
+  }catch(e){setError((e as Error).message)}
+ };
+ return {status,enabled,setEnabled,originalLevel,setOriginalLevel,error,generate,cancel};
 }
