@@ -259,16 +259,18 @@ class StudioSettings(BaseModel):
     asr: str = 'ruby'
     alignment: str = 'qwen-aligner'
     translation: str = 'local'
+    dialogue_separator: str = 'dialogue-separator'
 
 DEFAULT_SETTINGS = StudioSettings()
 OPTIONS = {'vad': {'firered', 'silero', 'webrtc'}, 'diarization': {'auto', 'nemotron', 'pyannote', 'disabled'},
-           'asr': {'ruby'}, 'alignment': {'qwen-aligner'}, 'translation': {'local', 'none'}}
+           'asr': {'ruby'}, 'alignment': {'qwen-aligner'}, 'translation': {'local', 'none'},
+           'dialogue_separator': {'dialogue-separator', 'dbs-bsrnn', 'bandit-v2'}}
 
 @app.get('/api/settings')
 def get_settings():
     with database() as db:
         row = db.execute("SELECT value FROM settings WHERE key='pipeline'").fetchone()
-    return json.loads(row['value']) if row else DEFAULT_SETTINGS.model_dump()
+    return {**DEFAULT_SETTINGS.model_dump(), **json.loads(row['value'])} if row else DEFAULT_SETTINGS.model_dump()
 
 @app.put('/api/settings')
 def update_settings(settings: StudioSettings):
@@ -477,25 +479,33 @@ def narration_version():
 def narration_folder(pid):
     return ROOT / 'narration' / pid
 
+def narration_separator():
+    return get_settings()['dialogue_separator']
+
+def narration_model_version(model, separator):
+    # Keep existing DBS-TIGER narration fingerprints valid for older lessons.
+    return model if separator == 'dialogue-separator' else f'{model}:{separator}'
+
 @app.get('/api/projects/{pid}/narration')
 def narration_status(pid: str):
     project, rows = narration_snapshot(pid)
     model = narration_version()
-    digest = narration.fingerprint(project,rows,model or 'unavailable')
+    separator = narration_separator()
+    digest = narration.fingerprint(project,rows,narration_model_version(model or 'unavailable',separator))
     folder = narration_folder(pid)
     manifest = folder / (digest + '.json')
     with database() as db:
         job = db.execute('SELECT * FROM narration_jobs WHERE project_id=?',(pid,)).fetchone()
     if job and job['state'] in ('queued','running','cancelling'):
         return {'state':job['state'],'step':job['step'],'completed':job['completed'],
-                'total':job['total'],'installed':bool(model) and providers.status(ROOT, 'dialogue-separator')['installed']}
-    stem = dialogue.stem_key(project)
+                'total':job['total'],'installed':bool(model) and providers.status(ROOT, separator)['installed']}
+    stem = dialogue.stem_key(project,separator)
     stems_ready = all((folder / f'{stem}.{name}.m4a').is_file() for name in ('background','dialogue'))
     if manifest.is_file() and (folder / (digest + '.m4a')).is_file() and stems_ready:
         details = json.loads(manifest.read_text(encoding='utf-8'))
-        return {'state':'ready','installed':bool(model) and providers.status(ROOT, 'dialogue-separator')['installed'],**details}
+        return {'state':'ready','installed':bool(model) and providers.status(ROOT, separator)['installed'],**details}
     return {'state':('stale' if job and job['state']=='done' else job['state'] if job else 'missing'),
-            'error':job['error'] if job else '', 'installed':bool(model) and providers.status(ROOT, 'dialogue-separator')['installed']}
+            'error':job['error'] if job else '', 'installed':bool(model) and providers.status(ROOT, separator)['installed']}
 
 @app.post('/api/projects/{pid}/narration', status_code=202)
 def start_narration(pid: str):
@@ -503,9 +513,10 @@ def start_narration(pid: str):
     if not any(row['vietnamese'].strip() for row in rows):
         raise HTTPException(422,'Translate at least one line before generating narration')
     model = narration_version()
+    separator = narration_separator()
     if not model:
         raise HTTPException(503,'Install VieNeu-TTS in Settings first')
-    if not providers.status(ROOT, 'dialogue-separator')['installed']:
+    if not providers.status(ROOT, separator)['installed']:
         raise HTTPException(503,'Install the dialogue separator in Settings first')
     with NARRATION_LOCK:
         with database() as db:
@@ -517,7 +528,7 @@ def start_narration(pid: str):
                 raise HTTPException(409,'Narration is already being generated')
             db.execute("INSERT OR REPLACE INTO narration_jobs(project_id,state,step,total) VALUES(?,'queued','queued',?)",
                        (pid,sum(bool(r['vietnamese'].strip()) for r in rows)))
-        threading.Thread(target=_generate_narration,args=(pid,project,rows,model),daemon=True).start()
+        threading.Thread(target=_generate_narration,args=(pid,project,rows,narration_model_version(model,separator),separator),daemon=True).start()
     return {'state':'queued'}
 
 @app.post('/api/projects/{pid}/narration/cancel')
@@ -532,7 +543,7 @@ def cancel_narration(pid: str):
         db.execute("UPDATE narration_jobs SET state='cancelling',step='cancelling' WHERE project_id=?",(pid,))
     return {'state':'cancelling'}
 
-def _generate_narration(pid,project,rows,model):
+def _generate_narration(pid,project,rows,model,separator):
     folder = narration_folder(pid)
     def progress(completed,total,step):
         if pid in NARRATION_CANCELLED:
@@ -545,13 +556,14 @@ def _generate_narration(pid,project,rows,model):
             output, details = narration.build_track(project,rows,folder,model,progress,
                                                      lambda: pid in NARRATION_CANCELLED or not project_exists(pid))
             with PROCESS_SLOT:
-                dialogue.separate(project,folder,providers.model_path(ROOT,'dialogue-separator'),
+                dialogue.separate(project,folder,providers.model_path(ROOT,separator),
                     lambda done,total:progress(done,total,'separating'),
-                    lambda:pid in NARRATION_CANCELLED or not project_exists(pid))
+                    lambda:pid in NARRATION_CANCELLED or not project_exists(pid), provider=separator)
             if pid in NARRATION_CANCELLED:
                 raise InterruptedError('Narration cancelled')
             latest_project,latest_rows = narration_snapshot(pid)
-            if narration.fingerprint(latest_project,latest_rows,model) != details['fingerprint']:
+            if (narration_separator()!=separator or
+                narration.fingerprint(latest_project,latest_rows,model) != details['fingerprint']):
                 raise RuntimeError('Translations or audio changed; generate narration again')
             digest = details['fingerprint']
             output.replace(folder / (digest + '.m4a'))
@@ -588,7 +600,7 @@ def narration_stem(pid: str, kind: Literal['background','dialogue']):
     if narration_status(pid)['state'] != 'ready':
         raise HTTPException(404,'Narration stems are not ready')
     project, _ = narration_snapshot(pid)
-    return FileResponse(narration_folder(pid)/f'{dialogue.stem_key(project)}.{kind}.m4a',media_type='audio/mp4')
+    return FileResponse(narration_folder(pid)/f'{dialogue.stem_key(project,narration_separator())}.{kind}.m4a',media_type='audio/mp4')
 
 def require_idle_project(db,pid):
     db.execute('BEGIN IMMEDIATE')

@@ -28,6 +28,12 @@ SPECS = {
     'dialogue-separator': dict(group='narration', name='DBS-TIGER DnR',
         packages=['dbs @ https://github.com/JusperLee/Dynamic-Band-Splitting/archive/ff526463a58ee0278e7bd05c4b8bce112b743e34.zip'],
         modules=['dbs'], repo='JusperLee/DBS-TIGER-DnR', pattern='config.json,model.safetensors', weight='model.safetensors'),
+    'dbs-bsrnn': dict(group='narration', name='DBS-BSRNN DnR',
+        packages=['dbs @ https://github.com/JusperLee/Dynamic-Band-Splitting/archive/ff526463a58ee0278e7bd05c4b8bce112b743e34.zip'],
+        modules=['dbs'], repo='JusperLee/DBS-BSRNN-DnR', pattern='config.json,model.safetensors', weight='model.safetensors'),
+    'bandit-v2': dict(group='narration', name='BandIt v2 Multi',
+        packages=['bandit-infer @ https://github.com/openmirlab/bandit-infer/archive/96ea0ec12aeb444f379c2f5145fb8ee58b58cf19.zip'],
+        modules=['bandit_infer']),
 }
 JOBS: dict[str, dict] = {}
 LOCK = threading.Lock()
@@ -69,8 +75,10 @@ def status(root: Path, identifier: str) -> dict:
     if spec.get('repo'):
         directory = model_path(root, identifier)
         weights = (directory / spec['weight']).is_file() if spec.get('weight') else directory.exists() and any(p.suffix in ('.safetensors', '.bin', '.pt', '.gguf') for p in directory.rglob('*') if p.is_file())
-        if identifier == 'dialogue-separator':
+        if identifier in ('dialogue-separator', 'dbs-bsrnn'):
             weights = weights and (directory / '.ready').is_file()
+    if identifier == 'bandit-v2':
+        weights = (model_path(root, identifier) / '.ready').is_file() and (model_path(root, identifier) / 'checkpoint-multi.ckpt').is_file()
     token = bool(get_token())
     service = True
     if spec.get('service'):
@@ -146,19 +154,31 @@ def _install(root: Path, identifier: str, job: dict) -> None:
             marker.write_text('ONNX model verified offline\n', encoding='utf-8')
         if spec.get('repo'):
             downloaded = ((model_path(root, identifier) / spec['weight']).is_file()
-                          if identifier == 'dialogue-separator' else status(root, identifier)['model_downloaded'])
+                          if identifier in ('dialogue-separator', 'dbs-bsrnn') else status(root, identifier)['model_downloaded'])
             if not downloaded:
                 job['step'] = 'model'
                 _download_model(root, identifier, job)
-        if identifier == 'dialogue-separator':
+        if identifier in ('dialogue-separator', 'dbs-bsrnn'):
             job['step'] = 'verifying'
+            class_name = 'DBSTIGER' if identifier == 'dialogue-separator' else 'DBSBSRNN'
             verified = subprocess.run([sys.executable, '-c',
-                'from dbs.models import DBSTIGER; import sys; DBSTIGER.from_pretrained(sys.argv[1]).eval()',
+                f'from dbs.models import {class_name}; import sys; {class_name}.from_pretrained(sys.argv[1]).eval()',
                 str(model_path(root, identifier))], capture_output=True, text=True, timeout=180,
                 env={**os.environ, 'HF_HUB_OFFLINE': '1'})
             if verified.returncode:
                 raise RuntimeError('Dialogue model could not load: ' + (verified.stderr or verified.stdout)[-1000:])
             (model_path(root, identifier) / '.ready').write_text('DBS model verified offline\n', encoding='utf-8')
+        if identifier == 'bandit-v2':
+            job['step'] = 'model'
+            directory = model_path(root, identifier)
+            directory.mkdir(parents=True, exist_ok=True)
+            verified = subprocess.run([sys.executable, '-c',
+                'from bandit_infer import BanditSession; import sys; '
+                's=BanditSession("v2-multi", device="cpu", weights_dir=__import__("pathlib").Path(sys.argv[1])); '
+                's.load(); s.close()', str(directory)], capture_output=True, text=True, timeout=1800)
+            if verified.returncode:
+                raise RuntimeError('BandIt v2 checkpoint could not load: ' + (verified.stderr or verified.stdout)[-1000:])
+            (directory / '.ready').write_text('Official checkpoint verified and loaded\n', encoding='utf-8')
         state = status(root, identifier)['state']
         if state not in ('ready', 'access', 'service'):
             raise RuntimeError(f'Installation finished but {identifier} is still missing required files or packages ({state}).')
