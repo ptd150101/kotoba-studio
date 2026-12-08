@@ -65,7 +65,7 @@ def build_track(project, rows, folder: Path, model_version: str, progress, cance
                     raise ValueError('VieNeu must output mono 48 kHz PCM16 WAV')
                 length = reader.getnframes() / RATE
             next_start = ordered[index + 1]['start'] if index + 1 < len(ordered) else project['duration']
-            available = max(0, min(row['end'], next_start, project['duration']) - row['start'])
+            available = max(0, min(next_start, project['duration']) - row['start'])
             if not math.isfinite(available) or available <= 0:
                 warnings.append(row['id']); continue
             if length > available:
