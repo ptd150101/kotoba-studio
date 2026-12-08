@@ -56,6 +56,21 @@ def test_mild_overflow_is_fitted_without_running_into_next_line(tmp_path):
 
 
 @pytest.mark.skipif(not shutil.which('ffmpeg'), reason='FFmpeg required')
+def test_voice_can_finish_in_pause_after_original_cue(tmp_path):
+    def fake_tts(_text,path):
+        with wave.open(str(path),'wb') as file:
+            file.setnchannels(1);file.setsampwidth(2);file.setframerate(RATE)
+            file.writeframes(b'\x00\x20'*round(RATE*1.5))
+    _,report=build_track({'duration':4,'audio_stream':0,'channel':'mix'},[
+        {'id':'a','start':0,'end':1,'vietnamese':'Một câu nói'},
+        {'id':'b','start':2,'end':4,'vietnamese':'Câu tiếp'},
+    ],tmp_path,'3.8.5',lambda *_:None,lambda:False,fake_tts)
+    assert report['warnings']==[]
+    assert report['intervals'][0]==[0,1.5]
+    assert report['intervals'][1][0]==2
+
+
+@pytest.mark.skipif(not shutil.which('ffmpeg'), reason='FFmpeg required')
 def test_api_invalidates_audio_when_translation_changes(tmp_path,monkeypatch):
     from fastapi.testclient import TestClient
     from app import main, narration
