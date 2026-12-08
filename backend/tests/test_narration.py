@@ -24,11 +24,11 @@ def test_track_uses_cue_times_and_skips_overflow_without_cutting_speech(tmp_path
         with wave.open(str(path),'wb') as file:
             file.setnchannels(1);file.setsampwidth(2);file.setframerate(RATE)
             file.writeframes(b'\x00\x20' * round(RATE * seconds))
-    first,report = build_track(project,rows,tmp_path,'3.8.5',lambda *_:None,lambda:False,fake_tts)
+    first,report = build_track(project,rows,tmp_path,'3.8.5',lambda *_:None,lambda:False,fake_tts,lambda *_:'')
     assert report['intervals'] == [[.5,1.5],[2.5,3.5]]
     assert report['warnings'] == ['b'] and report['completed'] == 2
     assert first.is_file()
-    build_track(project,rows,tmp_path,'3.8.5',lambda *_:None,lambda:False,fake_tts)
+    build_track(project,rows,tmp_path,'3.8.5',lambda *_:None,lambda:False,fake_tts,lambda *_:'')
     assert calls == ['Xin chào','Một câu quá dài','Tạm biệt']
     assert fingerprint(project,rows,'3.8.5') != fingerprint(project,[{**rows[0],'vietnamese':'Đổi bản dịch'},*rows[1:]],'3.8.5')
 
@@ -38,6 +38,28 @@ def test_cancellation_before_synthesis(tmp_path):
         build_track({'duration':3,'audio_stream':0,'channel':'mix'},
                     [{'id':'a','start':0,'end':2,'vietnamese':'Xin chào'}],tmp_path,'3.8.5',
                     lambda *_:None,lambda:True,lambda *_:pytest.fail('synthesis should not run'))
+
+
+@pytest.mark.skipif(not shutil.which('ffmpeg'), reason='FFmpeg required')
+def test_long_narration_is_rewritten_without_changing_lesson_translation(tmp_path):
+    row={'id':'a','japanese':'今日は寿司を食べます。','start':0,'end':2,
+         'vietnamese':'Hôm nay tôi sẽ đi ăn một bữa sushi rất ngon cùng với mọi người.'}
+    project={'duration':2,'audio_stream':0,'channel':'mix'}
+    rewrites=[]
+    def fake_tts(text,path):
+        seconds=3 if text==row['vietnamese'] else 1
+        with wave.open(str(path),'wb') as file:
+            file.setnchannels(1);file.setsampwidth(2);file.setframerate(RATE)
+            file.writeframes(b'\0\0'*round(RATE*seconds))
+    def rewrite(japanese,text,available):
+        rewrites.append((japanese,available))
+        return 'Hôm nay tôi ăn sushi.'
+    _,report=build_track(project,[row],tmp_path,'3.8.5',lambda *_:None,lambda:False,fake_tts,rewrite)
+    assert report['warnings']==[] and report['spoken_lines']=={'a':'Hôm nay tôi ăn sushi.'}
+    assert row['vietnamese'].startswith('Hôm nay tôi sẽ')
+    assert rewrites==[(row['japanese'],2)]
+    build_track(project,[row],tmp_path,'3.8.5',lambda *_:None,lambda:False,fake_tts,rewrite)
+    assert len(rewrites)==1
 
 
 @pytest.mark.skipif(not shutil.which('ffmpeg'), reason='FFmpeg required')
@@ -77,6 +99,13 @@ def test_api_invalidates_audio_when_translation_changes(tmp_path,monkeypatch):
     pid,sid=str(uuid.uuid4()),str(uuid.uuid4())
     monkeypatch.setattr(main,'ROOT',tmp_path)
     monkeypatch.setattr(main,'narration_version',lambda:'3.8.5')
+    monkeypatch.setattr(main.providers,'status',lambda root,identifier:{'installed':True})
+    monkeypatch.setattr(main.dialogue,'stem_key',lambda project:'test-stems')
+    def fake_separate(project,folder,model_dir,progress,cancelled):
+        for name in ('background','dialogue'):
+            (folder/f'test-stems.{name}.m4a').write_bytes(b'fake audio')
+        progress(1,1)
+    monkeypatch.setattr(main.dialogue,'separate',fake_separate)
     def fake_tts(text,path):
         with wave.open(str(path),'wb') as file:
             file.setnchannels(1);file.setsampwidth(2);file.setframerate(RATE)
@@ -96,6 +125,8 @@ def test_api_invalidates_audio_when_translation_changes(tmp_path,monkeypatch):
             time.sleep(.05)
         assert status['state']=='ready',status
         assert client.get(f'/api/projects/{pid}/narration/audio').status_code==200
+        assert client.get(f'/api/projects/{pid}/narration/stems/background').status_code==200
+        assert client.get(f'/api/projects/{pid}/narration/stems/dialogue').status_code==200
         updated=client.get(f'/api/projects/{pid}/segments/{sid}').json()
         updated['vietnamese']='Câu khác'
         assert client.put(f'/api/projects/{pid}/segments/{sid}',json=updated).status_code==200
@@ -115,6 +146,13 @@ def test_cancel_generation_stops_before_next_line(tmp_path,monkeypatch):
     pid=str(uuid.uuid4()); started=threading.Event(); resume=threading.Event(); calls=[]
     monkeypatch.setattr(main,'ROOT',tmp_path)
     monkeypatch.setattr(main,'narration_version',lambda:'3.8.5')
+    monkeypatch.setattr(main.providers,'status',lambda root,identifier:{'installed':True})
+    monkeypatch.setattr(main.dialogue,'stem_key',lambda project:'test-stems')
+    def fake_separate(project,folder,model_dir,progress,cancelled):
+        for name in ('background','dialogue'):
+            (folder/f'test-stems.{name}.m4a').write_bytes(b'fake audio')
+        progress(1,1)
+    monkeypatch.setattr(main.dialogue,'separate',fake_separate)
     def fake_tts(text,path):
         calls.append(text);started.set();assert resume.wait(5)
         with wave.open(str(path),'wb') as file:

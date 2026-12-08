@@ -26,7 +26,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from . import providers
 from .hf_credentials import get_token, save_token
-from . import narration
+from . import narration, dialogue
 from importlib.metadata import version, PackageNotFoundError
 
 ROOT = Path(os.environ.get("KOTOBA_DATA", Path(__file__).resolve().parents[1] / "data")).resolve()
@@ -465,12 +465,12 @@ def narration_snapshot(pid):
         project = db.execute('SELECT * FROM projects WHERE id=?',(pid,)).fetchone()
         if project is None:
             raise HTTPException(404,'Project not found')
-        rows = db.execute('SELECT id,start,end,vietnamese FROM segments WHERE project_id=? ORDER BY start,id',(pid,)).fetchall()
+        rows = db.execute('SELECT id,start,end,japanese,vietnamese FROM segments WHERE project_id=? ORDER BY start,id',(pid,)).fetchall()
     return dict(project), [dict(row) for row in rows]
 
 def narration_version():
     try:
-        return version('vieneu')
+        return version('vieneu') if providers.status(ROOT, 'vieneu')['installed'] else None
     except PackageNotFoundError:
         return None
 
@@ -488,12 +488,14 @@ def narration_status(pid: str):
         job = db.execute('SELECT * FROM narration_jobs WHERE project_id=?',(pid,)).fetchone()
     if job and job['state'] in ('queued','running','cancelling'):
         return {'state':job['state'],'step':job['step'],'completed':job['completed'],
-                'total':job['total'],'installed':bool(model)}
-    if manifest.is_file() and (folder / (digest + '.m4a')).is_file():
+                'total':job['total'],'installed':bool(model) and providers.status(ROOT, 'dialogue-separator')['installed']}
+    stem = dialogue.stem_key(project)
+    stems_ready = all((folder / f'{stem}.{name}.m4a').is_file() for name in ('background','dialogue'))
+    if manifest.is_file() and (folder / (digest + '.m4a')).is_file() and stems_ready:
         details = json.loads(manifest.read_text(encoding='utf-8'))
-        return {'state':'ready','installed':bool(model),**details}
+        return {'state':'ready','installed':bool(model) and providers.status(ROOT, 'dialogue-separator')['installed'],**details}
     return {'state':('stale' if job and job['state']=='done' else job['state'] if job else 'missing'),
-            'error':job['error'] if job else '', 'installed':bool(model)}
+            'error':job['error'] if job else '', 'installed':bool(model) and providers.status(ROOT, 'dialogue-separator')['installed']}
 
 @app.post('/api/projects/{pid}/narration', status_code=202)
 def start_narration(pid: str):
@@ -503,6 +505,8 @@ def start_narration(pid: str):
     model = narration_version()
     if not model:
         raise HTTPException(503,'Install VieNeu-TTS in Settings first')
+    if not providers.status(ROOT, 'dialogue-separator')['installed']:
+        raise HTTPException(503,'Install the dialogue separator in Settings first')
     with NARRATION_LOCK:
         with database() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -540,6 +544,10 @@ def _generate_narration(pid,project,rows,model):
         with NARRATION_CPU_LOCK:  # CPU ONNX instance is shared; do not run two projects simultaneously.
             output, details = narration.build_track(project,rows,folder,model,progress,
                                                      lambda: pid in NARRATION_CANCELLED or not project_exists(pid))
+            with PROCESS_SLOT:
+                dialogue.separate(project,folder,providers.model_path(ROOT,'dialogue-separator'),
+                    lambda done,total:progress(done,total,'separating'),
+                    lambda:pid in NARRATION_CANCELLED or not project_exists(pid))
             if pid in NARRATION_CANCELLED:
                 raise InterruptedError('Narration cancelled')
             latest_project,latest_rows = narration_snapshot(pid)
@@ -574,6 +582,13 @@ def narration_audio(pid: str):
     if status['state'] != 'ready':
         raise HTTPException(404,'Narration is not ready for the current translation')
     return FileResponse(narration_folder(pid)/(status['fingerprint']+'.m4a'),media_type='audio/mp4')
+
+@app.get('/api/projects/{pid}/narration/stems/{kind}')
+def narration_stem(pid: str, kind: Literal['background','dialogue']):
+    if narration_status(pid)['state'] != 'ready':
+        raise HTTPException(404,'Narration stems are not ready')
+    project, _ = narration_snapshot(pid)
+    return FileResponse(narration_folder(pid)/f'{dialogue.stem_key(project)}.{kind}.m4a',media_type='audio/mp4')
 
 def require_idle_project(db,pid):
     db.execute('BEGIN IMMEDIATE')

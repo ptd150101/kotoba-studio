@@ -25,6 +25,9 @@ SPECS = {
     'qwen-aligner': dict(group='alignment', name='Qwen3 Forced Aligner', packages=['qwen-asr', 'huggingface_hub'], modules=['qwen_asr', 'huggingface_hub'], repo='Qwen/Qwen3-ForcedAligner-0.6B'),
     'hy-mt3': dict(group='translation', name='Hy-MT3 Q8_0', packages=['huggingface_hub'], modules=['huggingface_hub'], repo='tencent/Hy-MT3-1.8B-GGUF', pattern='Hy-MT3-1.8B-Q8_0.gguf', service=True),
     'vieneu': dict(group='narration', name='VieNeu-TTS v3 Turbo (CPU)', packages=['vieneu>=3.8,<4'], modules=['vieneu']),
+    'dialogue-separator': dict(group='narration', name='DBS-TIGER DnR',
+        packages=['dbs @ https://github.com/JusperLee/Dynamic-Band-Splitting/archive/ff526463a58ee0278e7bd05c4b8bce112b743e34.zip'],
+        modules=['dbs'], repo='JusperLee/DBS-TIGER-DnR', pattern='config.json,model.safetensors', weight='model.safetensors'),
 }
 JOBS: dict[str, dict] = {}
 LOCK = threading.Lock()
@@ -66,6 +69,8 @@ def status(root: Path, identifier: str) -> dict:
     if spec.get('repo'):
         directory = model_path(root, identifier)
         weights = (directory / spec['weight']).is_file() if spec.get('weight') else directory.exists() and any(p.suffix in ('.safetensors', '.bin', '.pt', '.gguf') for p in directory.rglob('*') if p.is_file())
+        if identifier == 'dialogue-separator':
+            weights = weights and (directory / '.ready').is_file()
     token = bool(get_token())
     service = True
     if spec.get('service'):
@@ -139,9 +144,21 @@ def _install(root: Path, identifier: str, job: dict) -> None:
             marker = model_path(root, 'vieneu') / '.ready'
             marker.parent.mkdir(parents=True, exist_ok=True)
             marker.write_text('ONNX model verified offline\n', encoding='utf-8')
-        if spec.get('repo') and not status(root, identifier)['model_downloaded']:
-            job['step'] = 'model'
-            _download_model(root, identifier, job)
+        if spec.get('repo'):
+            downloaded = ((model_path(root, identifier) / spec['weight']).is_file()
+                          if identifier == 'dialogue-separator' else status(root, identifier)['model_downloaded'])
+            if not downloaded:
+                job['step'] = 'model'
+                _download_model(root, identifier, job)
+        if identifier == 'dialogue-separator':
+            job['step'] = 'verifying'
+            verified = subprocess.run([sys.executable, '-c',
+                'from dbs.models import DBSTIGER; import sys; DBSTIGER.from_pretrained(sys.argv[1]).eval()',
+                str(model_path(root, identifier))], capture_output=True, text=True, timeout=180,
+                env={**os.environ, 'HF_HUB_OFFLINE': '1'})
+            if verified.returncode:
+                raise RuntimeError('Dialogue model could not load: ' + (verified.stderr or verified.stdout)[-1000:])
+            (model_path(root, identifier) / '.ready').write_text('DBS model verified offline\n', encoding='utf-8')
         state = status(root, identifier)['state']
         if state not in ('ready', 'access', 'service'):
             raise RuntimeError(f'Installation finished but {identifier} is still missing required files or packages ({state}).')
