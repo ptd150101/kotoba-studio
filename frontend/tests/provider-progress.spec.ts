@@ -2,6 +2,29 @@ import {test, expect} from '@playwright/test';
 import {mkdirSync} from 'node:fs';
 import {resolve} from 'node:path';
 
+test('dialogue model selector installs selected provider and keeps its row aligned',async({page})=>{
+ let selected='';
+ await page.route('**/api/providers',route=>route.fulfill({json:{worker:true,providers:[
+  {id:'dialogue-separator',group:'narration',name:'DBS-TIGER DnR',state:'ready',installed:true,can_install:false},
+  {id:'dbs-bsrnn',group:'narration',name:'DBS-BSRNN DnR',state:'model',installed:false,can_install:true},
+  {id:'bandit-v2',group:'narration',name:'BandIt v2 Multi',state:'model',installed:false,can_install:true}]}}));
+ await page.route('**/api/settings',async route=>{
+  if(route.request().method()==='PUT')selected=JSON.parse(route.request().postData()||'{}').dialogue_separator;
+  await route.fulfill({json:{vad:'firered',diarization:'auto',asr:'ruby',alignment:'qwen-aligner',translation:'local',dialogue_separator:selected||'dialogue-separator'}});
+ });
+ await page.route('**/api/installations',route=>route.fulfill({json:{jobs:[]}}));
+ let installed='';
+ await page.route('**/api/providers/bandit-v2/install',route=>{installed='bandit-v2';return route.fulfill({status:202,json:{id:'bandit-job',provider:'bandit-v2',state:'running',step:'model',progress:null,error:''}})});
+ await page.goto('/');await page.getByRole('button',{name:'Cài đặt'}).first().click();
+ const card=page.locator('section[aria-label="Dialogue separation"]');
+ await card.getByRole('combobox').click();
+ await page.getByRole('option',{name:'BandIt v2 Multi'}).click();
+ await expect.poll(()=>selected).toBe('bandit-v2');
+ await card.locator('.provider-option').filter({hasText:'BandIt v2 Multi'}).getByRole('button',{name:'Cài đặt'}).click();
+ await expect.poll(()=>installed).toBe('bandit-v2');
+ await expect(card.locator('.provider-option').filter({hasText:'BandIt v2 Multi'}).getByRole('progressbar')).toBeVisible();
+});
+
 test('settings shows installation progress under every provider and restores jobs after navigation',async ({page})=>{
  await page.route('**/api/providers',route=>route.fulfill({json:{worker:true,providers:[
   {id:'firered',group:'vad',name:'FireRed VAD',state:'model',installed:false,can_install:true,gated:false},

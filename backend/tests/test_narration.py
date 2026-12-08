@@ -100,8 +100,8 @@ def test_api_invalidates_audio_when_translation_changes(tmp_path,monkeypatch):
     monkeypatch.setattr(main,'ROOT',tmp_path)
     monkeypatch.setattr(main,'narration_version',lambda:'3.8.5')
     monkeypatch.setattr(main.providers,'status',lambda root,identifier:{'installed':True})
-    monkeypatch.setattr(main.dialogue,'stem_key',lambda project:'test-stems')
-    def fake_separate(project,folder,model_dir,progress,cancelled):
+    monkeypatch.setattr(main.dialogue,'stem_key',lambda project,provider='dialogue-separator':'test-stems')
+    def fake_separate(project,folder,model_dir,progress,cancelled,provider='dialogue-separator'):
         for name in ('background','dialogue'):
             (folder/f'test-stems.{name}.m4a').write_bytes(b'fake audio')
         progress(1,1)
@@ -147,8 +147,8 @@ def test_cancel_generation_stops_before_next_line(tmp_path,monkeypatch):
     monkeypatch.setattr(main,'ROOT',tmp_path)
     monkeypatch.setattr(main,'narration_version',lambda:'3.8.5')
     monkeypatch.setattr(main.providers,'status',lambda root,identifier:{'installed':True})
-    monkeypatch.setattr(main.dialogue,'stem_key',lambda project:'test-stems')
-    def fake_separate(project,folder,model_dir,progress,cancelled):
+    monkeypatch.setattr(main.dialogue,'stem_key',lambda project,provider='dialogue-separator':'test-stems')
+    def fake_separate(project,folder,model_dir,progress,cancelled,provider='dialogue-separator'):
         for name in ('background','dialogue'):
             (folder/f'test-stems.{name}.m4a').write_bytes(b'fake audio')
         progress(1,1)
@@ -182,3 +182,27 @@ def test_cancel_generation_stops_before_next_line(tmp_path,monkeypatch):
             db.execute('DELETE FROM narration_jobs WHERE project_id=?',(pid,))
             db.execute('DELETE FROM segments WHERE project_id=?',(pid,))
             db.execute('DELETE FROM projects WHERE id=?',(pid,))
+
+
+def test_separator_selection_preserves_legacy_settings_and_changes_fingerprint(monkeypatch):
+    from app import main
+    from fastapi.testclient import TestClient
+    with main.database() as db:
+        previous=db.execute("SELECT value FROM settings WHERE key='pipeline'").fetchone()
+        db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('pipeline',?)",
+                   ('{"vad":"silero"}',))
+    try:
+        client=TestClient(main.app)
+        old=client.get('/api/settings').json()
+        assert old['vad']=='silero' and old['dialogue_separator']=='dialogue-separator'
+        assert client.put('/api/settings',json={**old,'dialogue_separator':'bandit-v2'}).status_code==200
+        assert main.narration_separator()=='bandit-v2'
+        assert main.narration_model_version('3.8.5','dialogue-separator')=='3.8.5'
+        assert main.narration_model_version('3.8.5','bandit-v2')!='3.8.5'
+        assert client.put('/api/settings',json={**old,'dialogue_separator':'unlisted'}).status_code==422
+    finally:
+        with main.database() as db:
+            if previous:
+                db.execute("UPDATE settings SET value=? WHERE key='pipeline'",(previous['value'],))
+            else:
+                db.execute("DELETE FROM settings WHERE key='pipeline'")
