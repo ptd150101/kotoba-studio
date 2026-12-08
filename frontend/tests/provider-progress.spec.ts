@@ -1,4 +1,6 @@
 import {test, expect} from '@playwright/test';
+import {mkdirSync} from 'node:fs';
+import {resolve} from 'node:path';
 
 test('settings shows installation progress under every provider and restores jobs after navigation',async ({page})=>{
  await page.route('**/api/providers',route=>route.fulfill({json:{worker:true,providers:[
@@ -69,4 +71,6 @@ test('VieNeu installation downloads its model in Settings before narration', asy
  await expect(card.getByRole('progressbar')).toHaveAttribute('aria-valuenow','43');
  await expect(card).toContainText('vieneu_backbone_shared.data');
  await expect(card).toContainText('Cài đặt sẽ tải và kiểm tra model ONNX');
+ mkdirSync(resolve('visual-results'),{recursive:true});
+ await card.screenshot({path:resolve('visual-results/vieneu-install-progress.png')});
 });
