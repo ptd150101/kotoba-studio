@@ -39,9 +39,9 @@ for(const [label,option,trigger] of [['English','English','Ngôn ngữ'],['Japan
  inspect(`desktop ${label}`);
 }
 clickNamed('button','Cài đặt');
-const settings=probe(`() => ({heading:document.querySelector('h1')?.textContent,ffmpeg:document.body.innerText.includes('FFmpeg')})`);
+const settings=probe(`() => ({heading:document.querySelector('h1')?.textContent,ffmpeg:document.body.innerText.includes('FFmpeg'),narration:document.body.innerText.includes('VieNeu-TTS v3 Turbo')})`);
 console.log('settings',JSON.stringify(settings));
-if(!settings.ffmpeg)throw Error('Machine readiness was not visible in Settings');
+if(!settings.ffmpeg||!settings.narration)throw Error('Machine readiness or narration provider missing in Settings');
 clickNamed('button','Tổng quan');
 clickNamed('button','Xem bài học mẫu');
 const lesson=probe(`() => ({ruby:document.querySelectorAll('ruby').length,player:!!document.querySelector('.video-stage')})`);
