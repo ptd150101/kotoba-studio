@@ -522,7 +522,21 @@ def run(request):
     return finish(segments)
 
 if __name__=='__main__':
-    try:print(json.dumps(run(json.load(sys.stdin)),ensure_ascii=False))
-    except Exception as exc:
-        print(f'Worker failed: {exc}',file=sys.stderr)
-        sys.exit(1)
+    if '--persistent' in sys.argv:
+        # Warm Python/CUDA libraries once; model weights are evicted between GPU stages.
+        import torch
+        from huggingface_hub import snapshot_download
+        from qwen_asr import Qwen3ForcedAligner
+        print('KOTOBA_READY',file=sys.stderr,flush=True)
+        for line in sys.stdin:
+            try:
+                result={'ok':True,'result':run(json.loads(line))}
+            except Exception as exc:
+                print(f'Worker failed: {exc}',file=sys.stderr,flush=True)
+                result={'ok':False,'error':str(exc)[-600:]}
+            print(json.dumps(result,ensure_ascii=False),flush=True)
+    else:
+        try:print(json.dumps(run(json.load(sys.stdin)),ensure_ascii=False))
+        except Exception as exc:
+            print(f'Worker failed: {exc}',file=sys.stderr)
+            sys.exit(1)

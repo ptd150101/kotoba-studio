@@ -15,6 +15,8 @@ import tempfile
 import uuid
 import zipfile
 import threading
+import queue
+import atexit
 import time
 from collections import deque
 from pathlib import Path
@@ -86,6 +88,12 @@ JOB_LOCK = threading.RLock()
 PROCESS_SLOT = threading.Lock()  # One GPU pipeline at a time on the local machine.
 RUNNING: dict[str, subprocess.Popen] = {}
 CANCELLED: set[str] = set()
+PERSISTENT_LOCK = threading.RLock()
+PERSISTENT_PROCESS: subprocess.Popen | None = None
+PERSISTENT_OUTPUT: queue.Queue = queue.Queue()
+PERSISTENT_ERRORS: deque = deque(maxlen=30)
+PERSISTENT_ACTIVE: str | None = None
+PERSISTENT_READY = threading.Event()
 NARRATION_LOCK = threading.Lock()
 NARRATION_CPU_LOCK = threading.Lock()
 NARRATION_CANCELLED: set[str] = set()
@@ -124,8 +132,119 @@ def terminate_tree(process):
             pass
 
 
+def _persistent_worker(worker, env):
+    global PERSISTENT_PROCESS, PERSISTENT_OUTPUT
+    with PERSISTENT_LOCK:
+        if PERSISTENT_PROCESS is not None and PERSISTENT_PROCESS.poll() is None:
+            return PERSISTENT_PROCESS
+        PERSISTENT_OUTPUT = queue.Queue()
+        output_queue=PERSISTENT_OUTPUT
+        PERSISTENT_READY.clear()
+        PERSISTENT_ERRORS.clear()
+        process = subprocess.Popen([worker, '--persistent'], stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   text=True, encoding='utf-8', errors='replace', env=env,
+                                   bufsize=1, start_new_session=os.name!='nt')
+        PERSISTENT_PROCESS = process
+
+        def stdout_reader():
+            for line in process.stdout:
+                output_queue.put(line)
+            output_queue.put(None)
+
+        def stderr_reader():
+            for line in process.stderr:
+                line=line.rstrip()
+                if line.startswith('KOTOBA_PROGRESS '):
+                    try:
+                        event=json.loads(line[len('KOTOBA_PROGRESS '):])
+                        job_id=PERSISTENT_ACTIVE
+                        if job_id and not job_id.startswith('realign-') and event['stage'] in {'startup','vad','diarization','ruby-model','asr','aligner-model','alignment','translation'}:
+                            job_update(job_id,'running',event['stage'],max(20,min(89,int(event['progress']))),
+                                       detail=str(event.get('detail',''))[:160],
+                                       completed=max(0,int(event.get('completed',0))),
+                                       total=max(0,int(event.get('total',0))))
+                    except (KeyError,TypeError,ValueError,json.JSONDecodeError):
+                        pass
+                elif line.startswith('KOTOBA_METRIC '):
+                    try:
+                        event=json.loads(line[len('KOTOBA_METRIC '):])
+                        job_id=PERSISTENT_ACTIVE
+                        if job_id and not job_id.startswith('realign-') and event['stage'] in {'imports','audio_decode','vad','diarization','asr_load','asr','alignment_load','alignment','translation'}:
+                            record_metric(job_id,event['stage'],float(event['duration_ms']),
+                                          **{k:v for k,v in event.items() if k not in ('stage','duration_ms')})
+                    except (KeyError,TypeError,ValueError,json.JSONDecodeError):
+                        pass
+                elif line == 'KOTOBA_READY':
+                    PERSISTENT_READY.set()
+                elif line:
+                    PERSISTENT_ERRORS.append(line)
+        threading.Thread(target=stdout_reader,daemon=True).start()
+        threading.Thread(target=stderr_reader,daemon=True).start()
+        return process
+
+
+def _run_persistent_worker(job_id, worker, payload, env, timeout):
+    global PERSISTENT_ACTIVE, PERSISTENT_PROCESS
+    with PERSISTENT_LOCK:
+        process=_persistent_worker(worker,env)
+        if not PERSISTENT_READY.wait(timeout=120) or process.poll() is not None:
+            terminate_tree(process)
+            PERSISTENT_PROCESS=None
+            raise RuntimeError('\n'.join(PERSISTENT_ERRORS)[-600:] or 'AI worker did not become ready')
+        if job_id in CANCELLED:
+            raise InterruptedError('Cancelled')
+        PERSISTENT_ACTIVE=job_id
+        PERSISTENT_ERRORS.clear()
+        with JOB_LOCK:
+            RUNNING[job_id]=process
+        try:
+            assert process.stdin is not None
+            process.stdin.write(json.dumps(payload,ensure_ascii=False)+'\n')
+            process.stdin.flush()
+            try:
+                line=PERSISTENT_OUTPUT.get(timeout=timeout)
+            except queue.Empty as exc:
+                raise RuntimeError('AI worker timed out') from exc
+            if job_id in CANCELLED:
+                raise InterruptedError('Cancelled')
+            if line is None:
+                raise RuntimeError('\n'.join(PERSISTENT_ERRORS)[-600:] or 'AI worker exited')
+            reply=json.loads(line)
+            if not reply['ok']:
+                raise ValueError(reply.get('error','AI worker failed'))
+            return json.dumps(reply['result'],ensure_ascii=False)
+        except (BrokenPipeError,OSError,RuntimeError,InterruptedError,json.JSONDecodeError):
+            terminate_tree(process)
+            PERSISTENT_PROCESS=None
+            raise
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
+        finally:
+            with JOB_LOCK:
+                RUNNING.pop(job_id,None)
+            PERSISTENT_ACTIVE=None
+            if process.poll() is not None:
+                PERSISTENT_PROCESS=None
+
+
+@atexit.register
+def _stop_persistent_worker():
+    if PERSISTENT_PROCESS is not None and PERSISTENT_PROCESS.poll() is None:
+        terminate_tree(PERSISTENT_PROCESS)
+
+
+@app.on_event('startup')
+def _warm_worker_on_startup():
+    if os.environ.get('KOTOBA_PERSISTENT_WORKER') == '1' and os.environ.get('KOTOBA_WORKER'):
+        threading.Thread(target=_persistent_worker,
+                         args=(os.environ['KOTOBA_WORKER'],dict(os.environ)),daemon=True).start()
+
+
 def run_worker_step(job_id, worker, payload, env, timeout=7200):
     """Drain worker stderr while it runs; stdout remains a single JSON response."""
+    if os.environ.get('KOTOBA_PERSISTENT_WORKER') == '1':
+        return _run_persistent_worker(job_id,worker,payload,env,timeout)
     errors = deque(maxlen=30)
     with tempfile.TemporaryFile(mode='w+t', encoding='utf-8') as output:
         with JOB_LOCK:
@@ -800,17 +919,11 @@ def _realign_segment(pid: str, sid: str):
         audio,_=cached_audio(project)
         payload={'action':'align','audio':str(audio),'start':segment['start'],'end':segment['end'],
                  'japanese':segment['japanese'],'settings':{}}
-        result=subprocess.Popen([worker],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,
-                                encoding='utf-8',errors='replace',env={**os.environ,'PYTHONIOENCODING':'utf-8'},
-                                start_new_session=os.name!='nt')
         try:
-            stdout,stderr=result.communicate(input=json.dumps(payload),timeout=600)
-        except subprocess.TimeoutExpired:
-            terminate_tree(result)
-            result.communicate()
-            raise
-        if result.returncode:
-            raise HTTPException(502,'Alignment failed: '+stderr[-300:])
+            stdout=run_worker_step('realign-'+str(uuid.uuid4()),worker,payload,
+                                   {**os.environ,'PYTHONIOENCODING':'utf-8'},timeout=600)
+        except RuntimeError as exc:
+            raise HTTPException(502,'Alignment failed: '+str(exc)[-300:]) from exc
         timing=json.loads(stdout)['timing']
         from .timing import map_tokens, timing_quality
         if timing and any('char_start' not in t and 'status' not in t for t in timing):
