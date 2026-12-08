@@ -52,6 +52,53 @@ class ProviderDownloadTests(unittest.TestCase):
             self.assertEqual(result["state"], "ready")
             self.assertTrue(result["model_downloaded"])
 
+    def test_vieneu_package_alone_is_not_ready(self):
+        with TemporaryDirectory() as folder, patch.object(providers, '_has_module', return_value=True), \
+             patch.object(providers, 'vieneu_model_ready', return_value=False):
+            result = providers.status(Path(folder), 'vieneu')
+            self.assertEqual(result['state'], 'model')
+            self.assertTrue(result['can_install'])
+
+    def test_vieneu_install_downloads_then_verifies_offline(self):
+        with TemporaryDirectory() as folder, patch.object(providers, '_has_module', return_value=True), \
+             patch.object(providers, 'vieneu_model_ready', side_effect=[False, True, True]), \
+             patch.object(providers, '_download_vieneu') as download, \
+             patch.object(providers.subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as run:
+            job = {'state': 'running', 'step': 'preparing', 'progress': None, 'error': ''}
+            providers._install(Path(folder), 'vieneu', job)
+            download.assert_called_once_with(job)
+            self.assertEqual(run.call_args.kwargs['env']['HF_HUB_OFFLINE'], '1')
+            self.assertEqual(job['state'], 'done')
+
+    def test_vieneu_download_includes_backbone_and_codec(self):
+        sizes = {repo: {name: 10 for name in names} for repo, names in providers.VIENEU_FILES.items()}
+        fake_hub = SimpleNamespace(
+            HfApi=lambda: SimpleNamespace(model_info=lambda repo, **kw: SimpleNamespace(
+                siblings=[SimpleNamespace(rfilename=name, size=size) for name, size in sizes[repo].items()])),
+            hf_hub_download=lambda **kw: downloaded.append((kw['repo_id'], kw['filename'])),
+            try_to_load_from_cache=lambda *a: None,
+        )
+        downloaded = []
+        job = {'progress': None, 'total_bytes': 0, 'completed_bytes': 0}
+        with TemporaryDirectory() as folder, patch.dict(sys.modules, {
+            'huggingface_hub': fake_hub,
+            'huggingface_hub.constants': SimpleNamespace(HF_HUB_CACHE=folder),
+        }):
+            providers._download_vieneu(job)
+        self.assertEqual(set(downloaded), {(repo, name) for repo, names in providers.VIENEU_FILES.items() for name in names})
+        self.assertEqual(job['progress'], 99)
+        self.assertEqual(job['completed_bytes'], job['total_bytes'])
+
+    def test_vieneu_install_rejects_model_that_cannot_load_offline(self):
+        with TemporaryDirectory() as folder, patch.object(providers, '_has_module', return_value=True), \
+             patch.object(providers, 'vieneu_model_ready', return_value=True), \
+             patch.object(providers.subprocess, 'run', return_value=SimpleNamespace(returncode=1, stderr='missing codec')):
+            job = {'state': 'running', 'step': 'preparing', 'progress': None, 'error': ''}
+            providers._install(Path(folder), 'vieneu', job)
+            self.assertEqual(job['state'], 'failed')
+            self.assertIn('missing codec', job['error'])
+            self.assertFalse((providers.model_path(Path(folder), 'vieneu') / '.ready').exists())
+
     def test_pyannote_requires_token_before_download(self):
         with TemporaryDirectory() as folder, patch.object(providers, '_has_module', return_value=True), patch.dict('os.environ', {'HF_TOKEN': ''}):
             result = providers.status(Path(folder), 'pyannote')

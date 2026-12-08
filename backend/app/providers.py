@@ -28,6 +28,26 @@ SPECS = {
 }
 JOBS: dict[str, dict] = {}
 LOCK = threading.Lock()
+VIENEU_FILES = {
+    'pnnbao-ump/VieNeu-TTS-v3-Turbo': [
+        'onnx_update/' + name for name in (
+            'vieneu_prefill.onnx', 'vieneu_decode_step.onnx', 'vieneu_acoustic_cached.onnx',
+            'vieneu_backbone_shared.data', 'vieneu_v3_heads.npz', 'config.json', 'tokenizer.json')
+    ],
+    'OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano-ONNX': [
+        'moss_audio_tokenizer_decode_full.onnx', 'moss_audio_tokenizer_decode_shared.data',
+        'moss_audio_tokenizer_decode_step.onnx', 'codec_browser_onnx_meta.json',
+        'moss_audio_tokenizer_encode.onnx', 'moss_audio_tokenizer_encode.data',
+    ],
+}
+
+def vieneu_model_ready() -> bool:
+    try:
+        from huggingface_hub import try_to_load_from_cache
+        return all(isinstance(try_to_load_from_cache(repo, filename), str)
+                   for repo, files in VIENEU_FILES.items() for filename in files)
+    except (ImportError, OSError):
+        return False
 
 def model_path(root: Path, identifier: str) -> Path:
     return root / 'models' / identifier
@@ -42,7 +62,7 @@ def nemotron_runtime_ready(root: Path) -> bool:
 def status(root: Path, identifier: str) -> dict:
     spec = SPECS[identifier]
     missing = [module for module in spec['modules'] if not _has_module(module)]
-    weights = True
+    weights = (vieneu_model_ready() and (model_path(root, 'vieneu') / '.ready').is_file()) if identifier == 'vieneu' else True
     if spec.get('repo'):
         directory = model_path(root, identifier)
         weights = (directory / spec['weight']).is_file() if spec.get('weight') else directory.exists() and any(p.suffix in ('.safetensors', '.bin', '.pt', '.gguf') for p in directory.rglob('*') if p.is_file())
@@ -105,6 +125,20 @@ def _install(root: Path, identifier: str, job: dict) -> None:
             if done.returncode:
                 raise RuntimeError((done.stderr or done.stdout)[-1200:])
             importlib.invalidate_caches()
+        if identifier == 'vieneu' and not vieneu_model_ready():
+            job['step'] = 'model'
+            _download_vieneu(job)
+        if identifier == 'vieneu':
+            job['step'] = 'verifying'
+            verified = subprocess.run([sys.executable, '-c',
+                'from vieneu import Vieneu; Vieneu(backend="onnx")'],
+                capture_output=True, text=True, timeout=300,
+                env={**os.environ, 'HF_HUB_OFFLINE': '1'})
+            if verified.returncode:
+                raise RuntimeError('VieNeu model could not load offline: ' + (verified.stderr or verified.stdout)[-1000:])
+            marker = model_path(root, 'vieneu') / '.ready'
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text('ONNX model verified offline\n', encoding='utf-8')
         if spec.get('repo') and not status(root, identifier)['model_downloaded']:
             job['step'] = 'model'
             _download_model(root, identifier, job)
@@ -117,6 +151,55 @@ def _install(root: Path, identifier: str, job: dict) -> None:
     except Exception as exc:
         job['state'] = 'failed'
         job['error'] = str(exc)[-1200:]
+
+def _download_vieneu(job: dict) -> None:
+    """Populate the exact HF cache used by VieNeu before generation begins."""
+    from huggingface_hub import HfApi, hf_hub_download, try_to_load_from_cache
+
+    api = HfApi()
+    sizes = {}
+    for repo, files in VIENEU_FILES.items():
+        siblings = api.model_info(repo, files_metadata=True).siblings or []
+        known = {file.rfilename: file.size or 0 for file in siblings}
+        for filename in files:
+            if filename not in known:
+                raise RuntimeError(f'Missing VieNeu model file: {repo}/{filename}')
+            sizes[repo, filename] = known[filename]
+    total = sum(sizes.values())
+    completed = 0
+    job['total_bytes'] = total
+    job['progress'] = 0 if total else None
+    for repo, files in VIENEU_FILES.items():
+        for filename in files:
+            job['file'] = filename
+            if not isinstance(try_to_load_from_cache(repo, filename), str):
+                from huggingface_hub.constants import HF_HUB_CACHE
+                blobs = Path(HF_HUB_CACHE) / ('models--' + repo.replace('/', '--')) / 'blobs'
+                finished = threading.Event()
+                started = time.time()
+                size = sizes[repo, filename]
+
+                def watch_download():
+                    while not finished.wait(0.4):
+                        try:
+                            current = max((p.stat().st_size for p in blobs.glob('*.incomplete')
+                                           if p.stat().st_mtime >= started - 2), default=0)
+                            if total and current:
+                                job['completed_bytes'] = min(total, completed + min(size, current))
+                                job['progress'] = min(99, round(100 * job['completed_bytes'] / total))
+                        except OSError:
+                            continue
+
+                watcher = threading.Thread(target=watch_download, daemon=True)
+                watcher.start()
+                try:
+                    hf_hub_download(repo_id=repo, filename=filename)
+                finally:
+                    finished.set()
+                    watcher.join(timeout=1)
+            completed += sizes[repo, filename]
+            job['completed_bytes'] = completed
+            job['progress'] = min(99, round(100 * completed / total)) if total else None
 
 def _download_model(root: Path, identifier: str, job: dict) -> None:
     """Download one file at a time so the UI can report measured bytes."""
