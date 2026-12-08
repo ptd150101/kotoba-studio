@@ -15,6 +15,7 @@ PYTHON = ROOT / "backend" / ".venv" / "Scripts" / "python.exe"
 def main():
     environment = os.environ.copy()
     environment.setdefault("KOTOBA_WORKER", str(ROOT / "scripts" / "run-ai-worker.cmd"))
+    environment.setdefault("KOTOBA_PERSISTENT_WORKER", "1")
     data = Path(environment.get("KOTOBA_DATA", ROOT / "backend" / "data"))
     server = data / "tools" / "llama.cpp" / "llama-server.exe"
     model = data / "models" / "hy-mt3" / "Hy-MT3-1.8B-Q8_0.gguf"
