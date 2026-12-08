@@ -47,3 +47,26 @@ test('Nemotron downloaded weights can install a separate runtime', async ({page}
  await expect(option.getByRole('progressbar')).toBeVisible();
  await expect(option).toContainText('Đang cài bộ chạy Nemotron');
 });
+
+test('VieNeu installation downloads its model in Settings before narration', async ({page}) => {
+ let started = false;
+ await page.route('**/api/providers', route => route.fulfill({json:{worker:true,providers:[
+  {id:'vieneu',group:'narration',name:'VieNeu-TTS v3 Turbo (CPU)',state:'model',installed:false,can_install:true,gated:false},
+ ]}}));
+ await page.route('**/api/settings', route => route.fulfill({json:{vad:'firered',diarization:'auto',asr:'ruby',alignment:'qwen-aligner',translation:'local'}}));
+ await page.route('**/api/installations', route => route.fulfill({json:{jobs:[]}}));
+ await page.route('**/api/providers/vieneu/install', route => {
+  started = true;
+  return route.fulfill({status:202,json:{id:'vie-job',provider:'vieneu',state:'running',step:'model',file:'vieneu_backbone_shared.data',progress:43,error:''}});
+ });
+ await page.route('**/api/installations/vie-job', route => route.fulfill({json:{id:'vie-job',provider:'vieneu',state:'running',step:'model',file:'vieneu_backbone_shared.data',progress:43,error:''}}));
+ await page.goto('/');
+ await page.getByRole('button',{name:'Cài đặt'}).first().click();
+ const card=page.getByRole('region',{name:'VieNeu-TTS'});
+ await expect(card).toContainText('Chưa tải model');
+ await card.getByRole('button',{name:'Cài đặt'}).click();
+ await expect.poll(()=>started).toBe(true);
+ await expect(card.getByRole('progressbar')).toHaveAttribute('aria-valuenow','43');
+ await expect(card).toContainText('vieneu_backbone_shared.data');
+ await expect(card).toContainText('Cài đặt sẽ tải và kiểm tra model ONNX');
+});
