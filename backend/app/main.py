@@ -143,7 +143,8 @@ def _persistent_worker(worker, env):
         PERSISTENT_ERRORS.clear()
         process = subprocess.Popen([worker, '--persistent'], stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   text=True, encoding='utf-8', errors='replace', env=env,
+                                   text=True, encoding='utf-8', errors='replace',
+                                   env={**env, 'PYTHONIOENCODING':'utf-8'},
                                    bufsize=1, start_new_session=os.name!='nt')
         PERSISTENT_PROCESS = process
 
