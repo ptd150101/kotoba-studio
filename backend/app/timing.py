@@ -312,3 +312,34 @@ def trim_duplicate_prefix(previous: list[dict], ruby: str, tokens: list[dict]):
                   if 'char_start' in t else t for t in tokens if t not in right[:count]]
         return ruby[ends[cut-1]:],retained
     return ruby,tokens
+# >>> rust-anything: timing-rs is on. `rust-anything disable ../rust/timing-rs` removes this block.
+def _rust_anything_timing_rs():
+    import importlib, os, sys
+    mode = os.environ.get("RUST_ANYTHING_MODE")
+    if mode == "old" or os.environ.get("RUST_ANYTHING_UNIT_TIMING") == "original":
+        return
+    at = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../rust/timing-rs/python"))
+    sys.path.insert(0, at)
+    try:
+        native = importlib.import_module("timing_rs")
+    except ImportError:
+        if mode == "new":
+            raise
+        return
+    finally:
+        sys.path.remove(at)
+    original = globals()["subtitle_pages"]
+    def native_pages(source: str, limit: int = 21) -> list[dict]:
+        # PyO3 String/i64 cannot represent every Python str/int.
+        if type(source) is not str or type(limit) is not int or not -(2**63) <= limit < 2**63:
+            return original(source, limit)
+        try:
+            return native.subtitle_pages(source, limit)
+        except (UnicodeError, TypeError, OverflowError):
+            return original(source, limit)
+    globals()["subtitle_pages"] = native_pages
+
+
+_rust_anything_timing_rs()
+del _rust_anything_timing_rs
+# <<< rust-anything: timing-rs

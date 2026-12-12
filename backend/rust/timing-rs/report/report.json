@@ -1,0 +1,94 @@
+{
+  "schema": "rust-anything/report@1",
+  "at": "2026-12-12T10:00:01Z",
+  "port": "3bf1984d7d4f8ad3",
+  "crate_name": "timing-rs",
+  "unit": "app/timing.py",
+  "language": "Python",
+  "language_id": "python",
+  "functions": [
+    "subtitle_pages"
+  ],
+  "cases": 249,
+  "matched": 249,
+  "accepted": 0,
+  "comparison": "comparison: exact",
+  "speedup": 15.758109236681468,
+  "bench": [
+    {
+      "fn": "subtitle_pages",
+      "cases": 249,
+      "original_ns": 43211.53434792803,
+      "rust_ns": 2742.1776114700942,
+      "speedup": 15.758109236681472
+    }
+  ],
+  "fallback_cases": 0,
+  "enabled": true,
+  "end_state": "bindings",
+  "kept": [
+    {
+      "name": "plain_with_offsets",
+      "file": "app/timing.py",
+      "line": 17,
+      "reason": "kept on request"
+    },
+    {
+      "name": "normalized",
+      "file": "app/timing.py",
+      "line": 31,
+      "reason": "kept on request"
+    },
+    {
+      "name": "display_cues",
+      "file": "app/timing.py",
+      "line": 74,
+      "reason": "kept on request"
+    },
+    {
+      "name": "map_tokens",
+      "file": "app/timing.py",
+      "line": 96,
+      "reason": "kept on request"
+    },
+    {
+      "name": "timing_quality",
+      "file": "app/timing.py",
+      "line": 131,
+      "reason": "kept on request"
+    },
+    {
+      "name": "split_aligned",
+      "file": "app/timing.py",
+      "line": 173,
+      "reason": "kept on request"
+    },
+    {
+      "name": "translation_parts",
+      "file": "app/timing.py",
+      "line": 225,
+      "reason": "kept on request"
+    },
+    {
+      "name": "deduplicate_overlap",
+      "file": "app/timing.py",
+      "line": 252,
+      "reason": "kept on request"
+    },
+    {
+      "name": "renderable_timing",
+      "file": "app/timing.py",
+      "line": 267,
+      "reason": "kept on request"
+    },
+    {
+      "name": "trim_duplicate_prefix",
+      "file": "app/timing.py",
+      "line": 283,
+      "reason": "kept on request"
+    }
+  ],
+  "machine": "AMD EPYC 9V74 80-Core Processor, 9 cores, Linux",
+  "markdown": "/workspace/scratch/8d06983d3795/kotoba/backend/rust/timing-rs/report/REPORT.md",
+  "svg": "/workspace/scratch/8d06983d3795/kotoba/backend/rust/timing-rs/report/card.svg"
+}
