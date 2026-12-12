@@ -49,6 +49,10 @@ The bundled sample lesson lets you explore the UI without downloading a video. T
 
 The backend stores alignment status separately from the editable transcript. Failed or stale timing shows static captions instead of pretending to have accurate karaoke. Translation provider fallback avoids retrying a failed server for every sentence; completed intermediate work is checkpointed where supported. A stage profiler exposes processing time and RTF for investigation rather than asserting unmeasured speedups.
 
+## Optional native subtitle pagination
+
+The ASS subtitle pagination helper has an optional Rust/PyO3 implementation, verified with Rust Anything. Python remains the fallback; the standard Windows installation is unchanged. See [build, validation and rollback instructions](backend/rust/timing-rs/README.md).
+
 ## Verification
 
 ```powershell
